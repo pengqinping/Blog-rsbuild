@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Demo · Hook 执行顺序实验室</title>
+<link rel="stylesheet" href="assets/demo.css">
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+</head>
+<body>
+<div id="app" class="demo-wrap" v-cloak>
+  <div class="demo-head">
+    <span class="demo-tag">源码 · Demo 04</span>
+    <h1>Hook 实验室：pre / default / post 与 chain / batch</h1>
+    <p class="demo-desc">切换 hook 类型、调整插件顺序，点「运行」看每个回调收到的参数和最终配置。</p>
+  </div>
+
+  <div class="panel">
+    <div class="row" style="margin-bottom:12px">
+      <span class="label">Hook 类型</span>
+      <select v-model="hook">
+        <option value="modifyRspackConfig">modifyRspackConfig（callChain）</option>
+        <option value="onBeforeBuild">onBeforeBuild（callBatch）</option>
+      </select>
+      <button @click="run">运行 hooks</button>
+    </div>
+    <table>
+      <thead><tr><th>插件</th><th>order</th><th>启用</th><th>行为</th></tr></thead>
+      <tbody>
+        <tr v-for="p in plugins" :key="p.name">
+          <td>{{ p.name }}</td>
+          <td>
+            <select v-model="p.order">
+              <option value="pre">pre</option>
+              <option value="default">default</option>
+              <option value="post">post</option>
+            </select>
+          </td>
+          <td><input type="checkbox" v-model="p.enabled" /></td>
+          <td class="label">{{ p.desc }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="panel">
+    <div class="spread" style="margin-bottom:10px">
+      <span class="badge green">执行日志</span>
+      <span class="label">最终 config：{{ finalConfig }}</span>
+    </div>
+    <div class="log">
+      <div v-for="(line, i) in logs" :key="i" v-html="line"></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2 style="margin-top:0">这背后发生了什么</h2>
+    <div class="tip">
+      源码 hooks.ts 的 createAsyncHook 用三个数组分别保存回调，调用时拼接为
+      <b>[...preGroup, ...defaultGroup, ...postGroup]</b>。
+      callChain 会把回调返回值写回第一个参数，所以后面的插件能看到前面的修改；
+      callBatch 只收集返回值，config 不会被改写。
+    </div>
+    <div style="margin-top:12px">
+      <span class="flow-step">pre 回调</span><span class="flow-arrow">→</span>
+      <span class="flow-step">default 回调</span><span class="flow-arrow">→</span>
+      <span class="flow-step">post 回调</span>
+    </div>
+  </div>
+</div>
+
+<script>
+const { createApp, ref } = Vue
+
+createApp({
+  setup() {
+    const hook = ref('modifyRspackConfig')
+    const plugins = ref([
+      { name: 'plugin-alpha', order: 'default', enabled: true, patch: { minify: false }, desc: 'minify = false' },
+      { name: 'plugin-beta', order: 'pre', enabled: true, patch: { target: 'node' }, desc: 'target = "node"' },
+      { name: 'plugin-gamma', order: 'post', enabled: true, patch: { minify: true }, desc: 'minify = true' }
+    ])
+    const logs = ref([])
+    const finalConfig = ref('{}')
+
+    const run = () => {
+      const isChain = hook.value === 'modifyRspackConfig'
+      const orderWeight = { pre: 0, default: 1, post: 2 }
+      const list = plugins.value
+        .filter(p => p.enabled)
+        .slice()
+        .sort((a, b) => orderWeight[a.order] - orderWeight[b.order])
+
+      let config = { minify: true, target: 'web' }
+      logs.value = [
+        '<span class="dim">hook: ' + hook.value + ' → ' + (isChain ? 'callChain' : 'callBatch') + '</span>',
+        '<span class="dim">起始 config: ' + JSON.stringify(config) + '</span>'
+      ]
+
+      for (const p of list) {
+        if (isChain) {
+          config = Object.assign({}, config, p.patch)
+          logs.value.push('<span class="hot">' + p.name + ' [' + p.order + ']</span> 返回 patch → ' + JSON.stringify(config))
+        } else {
+          logs.value.push('<span class="hot">' + p.name + ' [' + p.order + ']</span> 收到 config → ' + JSON.stringify(config) + '（返回值仅被收集）')
+        }
+      }
+
+      if (list.length === 0) logs.value.push('<span class="dim">没有启用的插件</span>')
+      if (!isChain) logs.value.push('<span class="dim">callBatch 结束后 config 保持不变</span>')
+      finalConfig.value = JSON.stringify(config)
+    }
+
+    run()
+
+    return { hook, plugins, logs, finalConfig, run }
+  }
+}).mount('#app')
+</script>
+</body>
+</html>

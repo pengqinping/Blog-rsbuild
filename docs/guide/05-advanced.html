@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="当项目变复杂，Rsbuild 的价值才真正显现：多环境产物、微前端、缓存与体积优化都有一等公民支持。本文给出可直接使用的配置骨架与迁移建议。">
+<title>05 · 高级能力：多环境、模块联邦与性能优化 · Rsbuild 深入指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">RB</span><span>Rsbuild 深入指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../guide/index.html">入门实战</a><a href="../source/index.html">源码解析</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../guide/index.html">入门实战</a> / 05 · 高级能力：多环境、模块联邦与性能优化</div>
+  <div class="article-head">
+    <span class="badge blue">进阶</span>
+    <h1>05 · 高级能力：多环境、模块联邦与性能优化</h1>
+    <p class="digest">当项目变复杂，Rsbuild 的价值才真正显现：多环境产物、微前端、缓存与体积优化都有一等公民支持。本文给出可直接使用的配置骨架与迁移建议。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#多环境构建">多环境构建</a><a href="#模块联邦">模块联邦</a><a href="#构建缓存">构建缓存</a><a href="#资源加载优化">资源加载优化</a><a href="#拆包策略">拆包策略</a><a href="#环境变量">环境变量</a><a href="#迁移建议">迁移建议</a><a href="#从-webpack-迁移">从 webpack 迁移</a><a href="#从-vite-迁移">从 Vite 迁移</a><a href="#从-cra-迁移">从 CRA 迁移</a><a href="#上线前检查清单">上线前检查清单</a></aside>
+    <article class="markdown"><h1 id="05-高级能力-多环境-模块联邦与性能优化">05 · 高级能力：多环境、模块联邦与性能优化</h1>
+<h2 id="多环境构建">多环境构建</h2>
+<p><code class="inline">environments</code> 允许一次 Rsbuild 实例产出多份配置：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export default defineConfig({
+  environments: {
+    web: {
+      source: { entry: { main: './src/client/index.tsx' } },
+      output: { target: 'web' },
+      html: { title: '客户端' },
+      plugins: [pluginReact()],
+    },
+    ssr: {
+      source: { entry: { index: './src/server/index.ts' } },
+      output: { target: 'node' },
+      plugins: [pluginReact()],
+    },
+  },
+});</code></pre></div>
+<p>构建时会生成两个 Rspack 配置，Compiler 变成 <code class="inline">MultiCompiler</code>。源码中的 <code class="inline">hooks.ts</code> 对 <code class="inline">MultiCompiler</code> 做了特殊处理：等所有子 compiler 的 <code class="inline">done</code> hook 都触发后，才调用一次全局的 <code class="inline">onAfterBuild</code>。</p>
+<p>环境之间共享基础配置，环境配置会与基础配置合并。插件若只作用于某个环境，应注册在 <code class="inline">environments.&lt;name&gt;.plugins</code> 中，或在 hook 里判断环境名。</p>
+<h2 id="模块联邦">模块联邦</h2>
+<p>Module Federation 适合大型应用拆分与微前端。Rsbuild 提供 <code class="inline">moduleFederation.options</code>：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export default defineConfig({
+  moduleFederation: {
+    options: {
+      name: 'host',
+      remotes: {
+        remote: 'remote@http://localhost:3001/remoteEntry.js',
+      },
+      shared: {
+        react: { singleton: true },
+        'react-dom': { singleton: true },
+      },
+    },
+  },
+});</code></pre></div>
+<p>内部由 <code class="inline">pluginModuleFederation</code> 把配置传给 Module Federation 的 Rspack 插件。运行时远程模块加载依赖 <code class="inline">assetPrefix</code>，部署时要确保远程入口 URL 可达。</p>
+<h2 id="构建缓存">构建缓存</h2>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export default defineConfig({
+  performance: {
+    buildCache: {
+      cacheDirectory: './node_modules/.cache/rsbuild',
+      buildDependencies: ['./rsbuild.config.ts'],
+    },
+  },
+});</code></pre></div>
+<p>缓存默认写入 <code class="inline">node_modules/.cache</code>。CI 中把该目录加入缓存即可。注意 <code class="inline">.env</code> 文件会被自动加入 <code class="inline">buildDependencies</code>，避免环境变量变了却命中旧缓存——这是源码 <code class="inline">createRsbuild.ts</code> 中 <code class="inline">applyEnvsToConfig</code> 的处理。</p>
+<h2 id="资源加载优化">资源加载优化</h2>
+<div class="table-wrap"><table><thead><tr><th>配置</th><th>用途</th></tr></thead><tbody><tr><td><code class="inline">performance.prefetch</code></td><td>预取其他路由可能用到的资源</td></tr><tr><td><code class="inline">performance.preload</code></td><td>预加载当前页面关键资源</td></tr><tr><td><code class="inline">performance.preconnect</code></td><td>提前建立第三方域名的连接</td></tr><tr><td><code class="inline">output.inlineScripts</code> / <code class="inline">inlineStyles</code></td><td>小资源内联到 HTML</td></tr><tr><td><code class="inline">output.dataUriLimit</code></td><td>控制图片转 data URI 的阈值</td></tr><tr><td><code class="inline">output.assetPrefix</code></td><td>CDN 资源前缀</td></tr></tbody></table></div>
+<p>示例：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export default defineConfig({
+  output: {
+    assetPrefix: 'https://cdn.example.com/app/',
+    dataUriLimit: 2048,
+  },
+  performance: {
+    preconnect: ['https://cdn.example.com'],
+    removeConsole: ['debug', 'log'],
+  },
+});</code></pre></div>
+<h2 id="拆包策略">拆包策略</h2>
+<p><code class="inline">splitChunks</code> 是顶层配置，不是 <code class="inline">output</code> 的子项：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export default defineConfig({
+  splitChunks: {
+    groups: [
+      {
+        name: 'lib-react',
+        test: /node_modules[\\/](react|react-dom)[\\/]/,
+      },
+    ],
+  },
+});</code></pre></div>
+<p>拆包不是越细越好：请求数增加会抵消并行下载收益。建议先用 Rsdoctor 观察产物构成，再决定拆哪些包。</p>
+<h2 id="环境变量">环境变量</h2>
+<p>Rsbuild 支持 <code class="inline">.env</code>、<code class="inline">.env.local</code>、<code class="inline">.env.[mode]</code>、<code class="inline">.env.[mode].local</code>：</p>
+<div class="code-block"><div class="code-lang">bash</div><pre><code class="language-bash"># .env
+PUBLIC_API_BASE=https://api.example.com</code></pre></div>
+<p>只有公开变量会注入到 <code class="inline">source.define</code>，源码里通过 <code class="inline">import.meta.env.PUBLIC_API_BASE</code> 或对应名称访问。修改 <code class="inline">.env</code> 文件会触发 dev server 重启（配置中被加入 <code class="inline">dev.watchFiles</code> 且类型为 <code class="inline">restart</code>）。</p>
+<h2 id="迁移建议">迁移建议</h2>
+<h3 id="从-webpack-迁移">从 webpack 迁移</h3>
+<ol>
+<li>先把 <code class="inline">webpack.config.js</code> 的 loader/plugin 列表盘一遍，找到对应的 Rsbuild 配置或官方插件；</li>
+<li>无法对应的 webpack 插件，多数可以直接通过 <code class="inline">tools.rspack</code> 或 <code class="inline">api.modifyRspackConfig</code> 使用；</li>
+<li>用 <code class="inline">rsbuild inspect</code> 对比生成的 Rspack 配置；</li>
+<li>分阶段迁移：先迁 dev，再迁 build。</li>
+</ol>
+<h3 id="从-vite-迁移">从 Vite 迁移</h3>
+<ol>
+<li>Vite 插件不能直接复用，需要按 Rsbuild 插件 API 重写；</li>
+<li><code class="inline">import.meta.env</code> 的用法有差异，注意公开变量前缀；</li>
+<li>开发期不再依赖浏览器原生 ESM，部分仅 ESM 的兼容逻辑可以删掉。</li>
+</ol>
+<h3 id="从-cra-迁移">从 CRA 迁移</h3>
+<p>Rsbuild 的定位接近「现代化 CRA」：<code class="inline">@rsbuild/plugin-react</code> 覆盖 JSX、Fast Refresh，CSS、静态资源、Path Alias 都有对应配置项，迁移成本通常较低。</p>
+<h2 id="上线前检查清单">上线前检查清单</h2>
+<ul>
+<li><code class="inline">output.assetPrefix</code> 是否与部署路径一致；</li>
+<li><code class="inline">sourceMap</code> 是否按环境区分；</li>
+<li><code class="inline">removeConsole</code> 是否只在生产开启；</li>
+<li><code class="inline">html.title</code> / meta 是否正确；</li>
+<li><code class="inline">server.publicDir</code> 中是否放了 favicon 等静态文件；</li>
+<li>多环境构建时各环境 <code class="inline">distPath</code> 是否冲突。</li>
+</ul><div class="article-nav">
+    <a class="prev" href="../guide/04-plugins.html">← 04 · 插件与框架接入：写第一个 Rsbuild 插件</a>
+    <a class="next" href="../guide/06-debug.html">06 · 调试、排错与构建产物分析 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>Rsbuild 深入指南 · 基于 @rsbuild/core 2.x</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

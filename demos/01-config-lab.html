@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Demo · 配置实验台</title>
+<link rel="stylesheet" href="assets/demo.css">
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+</head>
+<body>
+<div id="app" class="demo-wrap" v-cloak>
+  <div class="demo-head">
+    <span class="demo-tag">基础 · Demo 01</span>
+    <h1>配置实验台：从 Rsbuild 配置到 Rspack 配置</h1>
+    <p class="demo-desc">左边改配置，右边看归一化结果与产物变化。每一项都对应真实配置项。</p>
+  </div>
+
+  <div class="panel">
+    <div class="col">
+      <div class="row">
+        <span class="label" style="min-width:92px">html.title</span>
+        <input v-model="title" style="flex:1;min-width:180px" />
+      </div>
+      <div class="row">
+        <span class="label" style="min-width:92px">output.target</span>
+        <select v-model="target">
+          <option value="web">web</option>
+          <option value="node">node</option>
+          <option value="web-worker">web-worker</option>
+        </select>
+        <span class="label" style="min-width:92px">assetPrefix</span>
+        <select v-model="prefix">
+          <option value="">（空，相对路径）</option>
+          <option value="/static/">/static/</option>
+          <option value="https://cdn.example.com/app/">CDN 域名</option>
+        </select>
+      </div>
+      <div class="row">
+        <label><input type="checkbox" v-model="minify" /> output.minify</label>
+        <label><input type="checkbox" v-model="sourceMap" /> output.sourceMap.js</label>
+        <label><input type="checkbox" v-model="multiEntry" /> 多入口（main + admin）</label>
+        <button class="ghost" @click="reset">重置</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="spread" style="margin-bottom:10px">
+      <span class="badge green">① 归一化后的 Rsbuild 配置</span>
+      <span class="label">默认配置 + 用户配置</span>
+    </div>
+    <pre class="value-box" style="white-space:pre-wrap;margin:0">{{ normalizedText }}</pre>
+  </div>
+
+  <div class="panel">
+    <div class="spread" style="margin-bottom:10px">
+      <span class="badge green">② 生成的 Rspack 配置 / 产物</span>
+      <span class="label">经 generateRspackConfig 转换</span>
+    </div>
+    <pre class="value-box" style="white-space:pre-wrap;margin:0">{{ rspackText }}</pre>
+  </div>
+
+  <div class="panel">
+    <h2 style="margin-top:0">这背后发生了什么</h2>
+    <div class="tip">
+      Rsbuild 先把用户配置与 <b>defaultConfig.ts</b> 中的默认值深合并，再由插件 hook 修改，最后按环境归一化。
+      <b>generateRspackConfig()</b> 把语义配置翻译成 entry、output、module.rules 与 plugins。
+      注意 target 为 node 时不会生成 HTML——对应源码中 getEnvironmentHTMLPaths 的判断。
+    </div>
+    <div style="margin-top:12px">
+      <span class="flow-step">用户配置</span><span class="flow-arrow">→</span>
+      <span class="flow-step">归一化配置</span><span class="flow-arrow">→</span>
+      <span class="flow-step">Rspack 配置</span><span class="flow-arrow">→</span>
+      <span class="flow-step">产物</span>
+    </div>
+  </div>
+</div>
+
+<script>
+const { createApp, ref, computed } = Vue
+
+createApp({
+  setup() {
+    const title = ref('我的 Rsbuild 应用')
+    const target = ref('web')
+    const prefix = ref('/static/')
+    const minify = ref(true)
+    const sourceMap = ref(false)
+    const multiEntry = ref(false)
+
+    const entries = computed(() => multiEntry.value ? ['main', 'admin'] : ['main'])
+
+    const normalizedText = computed(() => [
+      'source.entry: { ' + entries.value.map(n => n + ': "./src/' + (n === 'main' ? 'index' : n) + '.ts"').join(', ') + ' }',
+      'output.target: "' + target.value + '"',
+      'output.minify: ' + minify.value,
+      'output.sourceMap.js: ' + (sourceMap.value ? '"source-map"' : 'false'),
+      'output.assetPrefix: "' + prefix.value + '"',
+      'html.title: "' + title.value + '"'
+    ].join('\n'))
+
+    const rspackText = computed(() => {
+      const lines = [
+        'entry: {',
+        ...entries.value.map(n => '  ' + n + ': "./src/' + (n === 'main' ? 'index' : n) + '.ts",'),
+        '}',
+        'output: {',
+        '  publicPath: "' + prefix.value + '",',
+        '  filename: "[name]' + (minify.value ? '.[contenthash:8]' : '') + '.js"',
+        '}',
+        'optimization: { minimize: ' + minify.value + ' },',
+        'devtool: ' + (sourceMap.value ? '"source-map"' : 'false'),
+        '',
+        '产物:'
+      ]
+      if (target.value === 'web') {
+        entries.value.forEach(n => lines.push('  dist/' + n + '.html + static/js/' + n + '.[hash].js'))
+      } else {
+        lines.push('  dist/' + (entries.value[0]) + '.js  （target=node，不生成 HTML）')
+      }
+      return lines.join('\n')
+    })
+
+    const reset = () => {
+      title.value = '我的 Rsbuild 应用'
+      target.value = 'web'
+      prefix.value = '/static/'
+      minify.value = true
+      sourceMap.value = false
+      multiEntry.value = false
+    }
+
+    return { title, target, prefix, minify, sourceMap, multiEntry, normalizedText, rspackText, reset }
+  }
+}).mount('#app')
+</script>
+</body>
+</html>

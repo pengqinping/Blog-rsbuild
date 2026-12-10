@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Demo · AST 层级探测器</title>
+<link rel="stylesheet" href="assets/demo.css">
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+</head>
+<body>
+<div id="app" class="demo-wrap" v-cloak>
+  <div class="demo-head">
+    <span class="demo-tag">源码 · Demo 07</span>
+    <h1>AST 层级探测器</h1>
+    <p class="demo-desc">切换目标，看同一类输入在 Rsbuild 的不同层被表示成什么结构，再点一次改写按钮观察变化。</p>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <span class="label">选择目标</span>
+      <button v-for="t in targets" :key="t.id" class="ghost"
+        :style="currentId === t.id ? 'background:#42b883;color:#fff;border-color:#42b883' : ''"
+        @click="select(t.id)">{{ t.name }}</button>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="spread" style="margin-bottom:10px">
+      <span class="badge" :class="current.ast ? 'green' : 'red'">{{ current.ast ? 'AST 语法树' : '非 AST' }}</span>
+      <span class="label">处理者：{{ current.handler }}</span>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+      <div>
+        <div class="label" style="margin-bottom:6px">输入源码 / 配置</div>
+        <pre class="value-box" style="white-space:pre-wrap;margin:0">{{ current.input }}</pre>
+      </div>
+      <div>
+        <div class="label" style="margin-bottom:6px">{{ current.ast ? '解析后的节点树' : '处理后的对象' }}</div>
+        <pre class="log" style="margin:0;max-height:none">{{ output }}</pre>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <table>
+      <thead><tr><th>项目</th><th>这一层的答案</th></tr></thead>
+      <tbody>
+        <tr><td>谁在解析</td><td>{{ current.handler }}</td></tr>
+        <tr><td>扩展入口</td><td>{{ current.ext }}</td></tr>
+        <tr><td>需要写 visitor 吗</td><td>{{ current.ast ? '是，节点对象可直接改写' : '否，改对象属性即可' }}</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <button @click="applied = true" :disabled="applied">{{ current.action }}</button>
+      <button class="ghost" @click="applied = false" :disabled="!applied">重置</button>
+      <span class="label">{{ applied ? current.note : '点左侧按钮模拟一次改写' }}</span>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2 style="margin-top:0">核心结论</h2>
+    <div class="tip">
+      Rsbuild core 只编排配置对象和 hooks。JS/TS AST 在 Rspack 的 Rust 侧（SWC Next），
+      CSS AST 在 PostCSS，Babel 插件才让你写真正的 JS visitor；HTML 与配置对象都不是语法树。
+    </div>
+    <div style="margin-top:12px">
+      <span class="flow-step">配置层</span><span class="flow-arrow">→</span>
+      <span class="flow-step">chain 对象</span><span class="flow-arrow">→</span>
+      <span class="flow-step">loader / bundler</span><span class="flow-arrow">→</span>
+      <span class="flow-step">AST（可选）</span>
+    </div>
+  </div>
+</div>
+
+<script>
+const { createApp, ref, computed } = Vue
+
+const targets = [
+  {
+    id: 'js',
+    name: 'JS / TS',
+    handler: 'Rspack + SWC Next（Rust）',
+    ext: 'plugin-babel 的 Babel 插件，或 SWC Wasm 插件',
+    ast: true,
+    action: '插入 console.log',
+    note: 'Babel 插件拿到 CallExpression 节点；SWC 侧则在 Rust 遍历',
+    input: 'const a = 1 + 2;\nexport default a;',
+    base: [
+      'Program',
+      '└─ VariableDeclaration kind="const"',
+      '   └─ VariableDeclarator id=a',
+      '      └─ BinaryExpression operator="+"',
+      '         ├─ NumericLiteral value=1',
+      '         └─ NumericLiteral value=2',
+      '└─ ExportDefaultDeclaration',
+      '   └─ Identifier name=a'
+    ].join('\n'),
+    applied: [
+      'Program',
+      '└─ VariableDeclaration kind="const"',
+      '   └─ VariableDeclarator id=a',
+      '      └─ BinaryExpression operator="+"',
+      '         ├─ NumericLiteral value=1',
+      '         └─ NumericLiteral value=2',
+      '└─ ExpressionStatement  ← 已插入',
+      '   └─ CallExpression callee=console.log',
+      '      └─ Identifier name=a',
+      '└─ ExportDefaultDeclaration',
+      '   └─ Identifier name=a'
+    ].join('\n')
+  },
+  {
+    id: 'css',
+    name: 'CSS',
+    handler: 'PostCSS v8 + Lightning CSS',
+    ext: 'tools.postcss 插件（addPlugins）',
+    ast: true,
+    action: '把 16px 改成 1rem',
+    note: 'PostCSS 插件遍历 Declaration 节点并改写 Value',
+    input: '.btn {\n  width: 16px;\n  color: #333;\n}',
+    base: [
+      'Root',
+      '└─ Rule selector=".btn"',
+      '   ├─ Declaration prop="width"',
+      '   │  └─ Value "16px"',
+      '   └─ Declaration prop="color"',
+      '      └─ Value "#333"'
+    ].join('\n'),
+    applied: [
+      'Root',
+      '└─ Rule selector=".btn"',
+      '   ├─ Declaration prop="width"',
+      '   │  └─ Value "1rem"   ← 已改写',
+      '   └─ Declaration prop="color"',
+      '      └─ Value "#333"'
+    ].join('\n')
+  },
+  {
+    id: 'config',
+    name: '配置对象',
+    handler: 'Rsbuild core（deepmerge + rspack-chain）',
+    ext: 'modifyRsbuildConfig / modifyBundlerChain / tools.rspack',
+    ast: false,
+    action: '把 assetPrefix 改为 /docs/',
+    note: '直接改普通对象属性，没有 parse / traverse 过程',
+    input: 'export default {\n  source: { alias: { "@": "./src" } },\n  output: { assetPrefix: "/" }\n}',
+    base: [
+      'RsbuildConfig (plain object)',
+      '├─ source.alias["@"] → "./src"',
+      '└─ output.assetPrefix → "/"'
+    ].join('\n'),
+    applied: [
+      'RsbuildConfig (plain object)',
+      '├─ source.alias["@"] → "./src"',
+      '└─ output.assetPrefix → "/docs/"   ← 已改写'
+    ].join('\n')
+  },
+  {
+    id: 'html',
+    name: 'HTML 标签',
+    handler: 'html-rspack-plugin + RsbuildHtmlPlugin',
+    ext: 'html.tags / modifyHTMLTags / html.templateParameters',
+    ast: false,
+    action: '给 script 加 crossorigin',
+    note: 'handler 收到 headTags / bodyTags 数组，改 tag.attrs 即可',
+    input: "<head>\n  <script src='/a.js'><\/script>\n</head>",
+    base: [
+      'headTags: TagConfig[]',
+      '└─ { tag: "script",',
+      '     attrs: { src: "/a.js" } }',
+      'bodyTags: TagConfig[]',
+      '└─ (empty)'
+    ].join('\n'),
+    applied: [
+      'headTags: TagConfig[]',
+      '└─ { tag: "script",',
+      '     attrs: { src: "/a.js",',
+      '              crossorigin: "anonymous" } }   ← 已改写',
+      'bodyTags: TagConfig[]',
+      '└─ (empty)'
+    ].join('\n')
+  }
+]
+
+createApp({
+  setup() {
+    const currentId = ref('js')
+    const applied = ref(false)
+    const current = computed(() => targets.find(t => t.id === currentId.value))
+    const output = computed(() => applied.value ? current.value.applied : current.value.base)
+
+    function select(id) {
+      currentId.value = id
+      applied.value = false
+    }
+
+    return { targets, currentId, current, applied, output, select }
+  }
+}).mount('#app')
+</script>
+</body>
+</html>

@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="Rsbuild 的源码不算大，但模块之间环环相扣。本文先建立整体地图：实例、上下文、配置、插件、编译器、服务器各在哪个文件，再给出一条不会迷路的阅读路径。">
+<title>00 · 源码地图：从哪里开始读 Rsbuild · Rsbuild 深入指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">RB</span><span>Rsbuild 深入指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../guide/index.html">入门实战</a><a href="../source/index.html">源码解析</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../source/index.html">源码解析</a> / 00 · 源码地图：从哪里开始读 Rsbuild</div>
+  <div class="article-head">
+    <span class="badge dark">源码</span>
+    <h1>00 · 源码地图：从哪里开始读 Rsbuild</h1>
+    <p class="digest">Rsbuild 的源码不算大，但模块之间环环相扣。本文先建立整体地图：实例、上下文、配置、插件、编译器、服务器各在哪个文件，再给出一条不会迷路的阅读路径。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#仓库布局">仓库布局</a><a href="#按职责分组">按职责分组</a><a href="#一条主线">一条主线</a><a href="#推荐阅读顺序">推荐阅读顺序</a><a href="#读源码的方法">读源码的方法</a><a href="#交互地图">交互地图</a></aside>
+    <article class="markdown"><h1 id="00-源码地图-从哪里开始读-rsbuild">00 · 源码地图：从哪里开始读 Rsbuild</h1>
+<h2 id="仓库布局">仓库布局</h2>
+<p>Rsbuild 是 monorepo。教程聚焦核心包：</p>
+<div class="code-block"><pre><code>rsbuild/
+├── packages/
+│   ├── core/                 # @rsbuild/core，本文主角
+│   │   └── src/
+│   │       ├── index.ts
+│   │       ├── createRsbuild.ts
+│   │       ├── createContext.ts
+│   │       ├── defaultConfig.ts
+│   │       ├── loadConfig.ts
+│   │       ├── loadEnv.ts
+│   │       ├── mergeConfig.ts
+│   │       ├── configChain.ts
+│   │       ├── initConfigs.ts
+│   │       ├── initPlugins.ts
+│   │       ├── pluginManager.ts
+│   │       ├── pluginHelper.ts
+│   │       ├── hooks.ts
+│   │       ├── rspackConfig.ts
+│   │       ├── createCompiler.ts
+│   │       ├── build.ts
+│   │       ├── inspectConfig.ts
+│   │       ├── restart.ts
+│   │       ├── logger.ts
+│   │       ├── constants.ts
+│   │       ├── cli/
+│   │       ├── client/
+│   │       ├── helpers/
+│   │       ├── loader/
+│   │       ├── plugins/
+│   │       ├── rspack-plugins/
+│   │       ├── server/
+│   │       └── types/
+│   ├── plugin-react/
+│   ├── plugin-vue/
+│   └── ...</code></pre></div>
+<h2 id="按职责分组">按职责分组</h2>
+<div class="table-wrap"><table><thead><tr><th>分组</th><th>关键文件</th><th>职责</th></tr></thead><tbody><tr><td>API 入口</td><td><code class="inline">index.ts</code>、<code class="inline">createRsbuild.ts</code></td><td>导出 API、组装 Rsbuild 实例</td></tr><tr><td>上下文</td><td><code class="inline">createContext.ts</code></td><td>创建 <code class="inline">context</code>、<code class="inline">environment</code> 上下文，Proxy 只读保护</td></tr><tr><td>配置系统</td><td><code class="inline">defaultConfig.ts</code>、<code class="inline">loadConfig.ts</code>、<code class="inline">loadEnv.ts</code>、<code class="inline">mergeConfig.ts</code>、<code class="inline">initConfigs.ts</code></td><td>默认配置、加载、合并、归一化</td></tr><tr><td>插件系统</td><td><code class="inline">initPlugins.ts</code>、<code class="inline">pluginManager.ts</code>、<code class="inline">hooks.ts</code>、<code class="inline">plugins/</code></td><td>注册内置/用户插件，创建插件 API，调度 hook</td></tr><tr><td>编译链路</td><td><code class="inline">rspackConfig.ts</code>、<code class="inline">configChain.ts</code>、<code class="inline">createCompiler.ts</code>、<code class="inline">build.ts</code></td><td>生成 Rspack 配置、创建 Compiler、执行构建</td></tr><tr><td>开发服务</td><td><code class="inline">server/</code>、<code class="inline">client/</code>、<code class="inline">restart.ts</code></td><td>dev/preview server、HMR 客户端、配置变更重启</td></tr><tr><td>辅助</td><td><code class="inline">helpers/</code>、<code class="inline">logger.ts</code>、<code class="inline">loader/</code>、<code class="inline">rspack-plugins/</code>、<code class="inline">types/</code></td><td>工具函数、日志、loader、Rspack 插件、类型</td></tr></tbody></table></div>
+<h2 id="一条主线">一条主线</h2>
+<p>所有命令都从 <code class="inline">createRsbuild()</code> 开始：</p>
+<div class="code-block"><pre><code>createRsbuild()
+  ├─ loadEnv()              读取 .env
+  ├─ createContext()        建立 context / hooks / restartManager
+  ├─ initPluginAPI()        生成插件 api
+  ├─ applyDefaultPlugins()  注册内置插件
+  ├─ addPlugins(用户插件)
+  │
+  ├─ build()
+  │    └─ createCompiler()
+  │         ├─ initConfigs()
+  │         │    └─ generateRspackConfig()
+  │         │         ├─ modifyBundlerChain
+  │         │         └─ modifyRspackConfig
+  │         └─ rspack compiler
+  │
+  ├─ startDevServer()
+  │    └─ createDevServer() + createCompiler() + listen()
+  │
+  └─ preview()
+       └─ startPreviewServer()</code></pre></div>
+<p>记住这条主线，后面每篇只是把其中一段放大。</p>
+<h2 id="推荐阅读顺序">推荐阅读顺序</h2>
+<ol>
+<li><strong>本文</strong>：建立地图；</li>
+<li><strong>createRsbuild 与 Context</strong>：看实例如何被组装、context 里有什么；</li>
+<li><strong>配置系统</strong>：从 <code class="inline">loadConfig</code> 到 <code class="inline">initConfigs</code>；</li>
+<li><strong>插件系统</strong>：hook 的实现与插件 API 的创建；</li>
+<li><strong>Rspack 配置与编译链路</strong>：<code class="inline">generateRspackConfig</code> → <code class="inline">createCompiler</code> → <code class="inline">build</code>；</li>
+<li><strong>开发服务器与 HMR</strong>：server 目录与 client 目录；</li>
+<li><strong>内置插件与资源处理</strong>：<code class="inline">plugins/</code>、<code class="inline">loader/</code>、<code class="inline">rspack-plugins/</code>。</li>
+</ol>
+<h2 id="读源码的方法">读源码的方法</h2>
+<ul>
+<li>先读类型：<code class="inline">types/</code> 目录能快速建立词汇表；</li>
+<li>顺着调用链读，不要按文件名字母序读；</li>
+<li>遇到 <code class="inline">callChain</code> / <code class="inline">callBatch</code> 先看 <code class="inline">hooks.ts</code>；</li>
+<li>遇到配置字段不知道从哪来，看 <code class="inline">defaultConfig.ts</code>；</li>
+<li>用 <code class="inline">rsbuild inspect</code> 把抽象配置变成具体对象再对照。</li>
+</ul>
+<h2 id="交互地图">交互地图</h2>
+<p>下面的 Demo 把这张地图做成了可点击的界面：选择模块，查看职责、关键文件和上下游关系。</p><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · 源码地图：点击模块看职责与调用关系</h2><a class="demo-open" href="../demos/03-source-map.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/03-source-map.html" title="源码地图：点击模块看职责与调用关系" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <span></span>
+    <a class="next" href="../source/01-create-rsbuild.html">01 · 实例诞生：createRsbuild 与 Context →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>Rsbuild 深入指南 · 基于 @rsbuild/core 2.x</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="这是源码阅读的主干：配置经过 modifyBundlerChain 与 modifyRspackConfig 变成 Rspack 配置，再创建 Compiler，最后 run/watch 触发各阶段 hook。本文按真实调用链逐段分析。">
+<title>04 · 编译链路：从 Rsbuild 配置到 Rspack Compiler · Rsbuild 深入指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">RB</span><span>Rsbuild 深入指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../guide/index.html">入门实战</a><a href="../source/index.html">源码解析</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../source/index.html">源码解析</a> / 04 · 编译链路：从 Rsbuild 配置到 Rspack Compiler</div>
+  <div class="article-head">
+    <span class="badge dark">源码</span>
+    <h1>04 · 编译链路：从 Rsbuild 配置到 Rspack Compiler</h1>
+    <p class="digest">这是源码阅读的主干：配置经过 modifyBundlerChain 与 modifyRspackConfig 变成 Rspack 配置，再创建 Compiler，最后 run/watch 触发各阶段 hook。本文按真实调用链逐段分析。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#总览">总览</a><a href="#generaterspackconfig-配置转换的核心">generateRspackConfig：配置转换的核心</a><a href="#modifyrspackconfig-与-tools-rspack-的顺序">modifyRspackConfig 与 tools.rspack 的顺序</a><a href="#createcompiler-ts">createCompiler.ts</a><a href="#build-ts-执行生产构建">build.ts：执行生产构建</a><a href="#dev-与-build-的-hook-顺序差异">dev 与 build 的 hook 顺序差异</a><a href="#build">build</a><a href="#dev">dev</a><a href="#multicompiler-的竞态处理">MultiCompiler 的竞态处理</a><a href="#小结">小结</a></aside>
+    <article class="markdown"><h1 id="04-编译链路-从-rsbuild-配置到-rspack-compiler">04 · 编译链路：从 Rsbuild 配置到 Rspack Compiler</h1>
+<h2 id="总览">总览</h2>
+<div class="code-block"><pre><code>initConfigs()
+   ↓
+createCompiler()
+   ├─ generateRspackConfig()  × N 个环境
+   │    ├─ modifyBundlerChain()
+   │    └─ modifyRspackConfig()
+   ├─ onBeforeCreateCompiler
+   ├─ rspack(configs) → Compiler / MultiCompiler
+   └─ onAfterCreateCompiler
+   ↓
+build() 或 createDevServer().listen()
+   ├─ onBeforeBuild / onBeforeDevCompile
+   ├─ onBeforeEnvironmentCompile
+   ├─ compiler.run() / compiler.watch()
+   ├─ onAfterEnvironmentCompile
+   └─ onAfterBuild / onAfterDevCompile</code></pre></div>
+<h2 id="generaterspackconfig-配置转换的核心">generateRspackConfig：配置转换的核心</h2>
+<p><code class="inline">rspackConfig.ts</code> 中的函数：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export async function generateRspackConfig({ target, context, environmentName }) {
+  const chainUtils = getChainUtils(
+    target,
+    context.environments[environmentName],
+    context.environments,
+  );
+
+  const chain = await modifyBundlerChain(context, { ...chainUtils, bundler: rspack });
+  let rspackConfig = chain.toConfig();
+
+  rspackConfig = await modifyRspackConfig(context, rspackConfig, chainUtils);
+  validateRspackConfig(rspackConfig, context.logger);
+
+  return rspackConfig;
+}</code></pre></div>
+<p>三步很清楚：</p>
+<ol>
+<li><code class="inline">getChainUtils</code> 准备上下文：<code class="inline">rspack</code>、<code class="inline">environment</code>、<code class="inline">env</code>、<code class="inline">isDev</code>、<code class="inline">isProd</code>、<code class="inline">target</code>、<code class="inline">CHAIN_ID</code>、<code class="inline">HtmlPlugin</code>；</li>
+<li><code class="inline">modifyBundlerChain</code> 用 rspack-chain 生成配置并触发插件 hook；</li>
+<li><code class="inline">chain.toConfig()</code> 得到普通对象后，再触发 <code class="inline">modifyRspackConfig</code>。</li>
+</ol>
+<p><code class="inline">configChain.ts</code> 中的 <code class="inline">modifyBundlerChain</code> 会按固定顺序应用：</p>
+<ul>
+<li>内置插件对 chain 的修改；</li>
+<li><code class="inline">api.modifyBundlerChain</code> hook；</li>
+<li>用户的 <code class="inline">tools.bundlerChain</code> 配置。</li>
+</ul>
+<h2 id="modifyrspackconfig-与-tools-rspack-的顺序">modifyRspackConfig 与 tools.rspack 的顺序</h2>
+<p>源码里这一点写得很明确：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">[currentConfig] = await context.hooks.modifyRspackConfig.callChain({ ... });
+
+if (utils.environment.config.tools?.rspack) {
+  currentConfig = await reduceConfigsWithContext({
+    initial: currentConfig,
+    config: toolsRspackConfig,
+    ctx: utils,
+    mergeFn: (...args) =&gt; { currentConfig = merge(...args); return currentConfig; },
+  });
+}</code></pre></div>
+<p>所以顺序是：<code class="inline">modifyRspackConfig</code> → <code class="inline">tools.rspack</code>。<code class="inline">tools.rspack</code> 可以覆盖 hook 的修改，反过来不行。</p>
+<p><code class="inline">validateRspackConfig</code> 还会拦两类常见错误：</p>
+<ul>
+<li>把 Rsbuild 插件当成 Rspack 插件放进 <code class="inline">config.plugins</code>；</li>
+<li>在 Rspack 配置里写 <code class="inline">devServer</code>（应该用 Rsbuild 的 <code class="inline">server.*</code>）。</li>
+</ul>
+<h2 id="createcompiler-ts">createCompiler.ts</h2>
+<p><code class="inline">createCompiler</code> 会：</p>
+<ol>
+<li>调用 <code class="inline">initConfigs</code> 拿到 <code class="inline">rspackConfigs</code>；</li>
+<li>依次触发 <code class="inline">onBeforeCreateCompiler</code>；</li>
+<li>调用 <code class="inline">rspack(configs)</code> 创建 <code class="inline">Compiler</code> 或 <code class="inline">MultiCompiler</code>；</li>
+<li>触发 <code class="inline">onAfterCreateCompiler</code>；</li>
+<li>返回 <code class="inline">{ compiler, bundlerConfigs }</code>。</li>
+</ol>
+<p><code class="inline">createRsbuild.ts</code> 里的包装则是：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const createCompiler = async () =&gt; {
+  initAction();
+  const result = await baseCreateCompiler({ context, pluginManager, rsbuildOptions });
+  return result.compiler;
+};</code></pre></div>
+<h2 id="build-ts-执行生产构建">build.ts：执行生产构建</h2>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export const build = async (initOptions, buildOptions = {}) =&gt; {
+  const { watch } = buildOptions;
+  const { compiler, rspackConfigs } = await createCompiler(initOptions);
+
+  registerBuildHook({ context, rspackConfigs, compiler, isWatch: Boolean(watch), ... });
+
+  if (watch) {
+    compiler.watch(watchOptions, (err) =&gt; { if (err) logger.error(err); });
+    closeCompiler = () =&gt; new Promise((resolve) =&gt; compiler.close(() =&gt; resolve()));
+  } else {
+    stats = await new Promise((resolve, reject) =&gt; {
+      compiler.run((err, stats) =&gt; {
+        compiler.close((closeErr) =&gt; {
+          if (err) reject(err);
+          else if (context.buildState.hasErrors) reject(new Error('Rspack build failed.'));
+          else resolve(stats);
+        });
+      });
+    });
+  }
+
+  return { stats, close };
+};</code></pre></div>
+<p>几个设计点：</p>
+<ul>
+<li><code class="inline">registerBuildHook</code> 在 <code class="inline">createCompiler</code> 之后调用，挂接 <code class="inline">run</code> / <code class="inline">watchRun</code> / <code class="inline">done</code>；</li>
+<li><code class="inline">compiler.close()</code> 在每次构建后调用，避免重复 <code class="inline">run</code> 破坏产物；</li>
+<li>构建错误通过 <code class="inline">buildState.hasErrors</code> 转成顶层 reject；</li>
+<li>watch 模式注册 <code class="inline">watchFilesForRestart</code>，支持配置变更重启。</li>
+</ul>
+<h2 id="dev-与-build-的-hook-顺序差异">dev 与 build 的 hook 顺序差异</h2>
+<p><code class="inline">hooks.ts</code> 里 <code class="inline">registerDevHook</code> 与 <code class="inline">registerBuildHook</code> 结构几乎一样，只是把事件 hook 换成 dev 版本。</p>
+<h3 id="build">build</h3>
+<div class="code-block"><pre><code>modifyRsbuildConfig
+modifyEnvironmentConfig
+modifyBundlerChain
+modifyRspackConfig
+onBeforeCreateCompiler
+onAfterCreateCompiler
+onBeforeBuild
+onBeforeEnvironmentCompile
+modifyHTMLTags
+modifyHTML
+onAfterEnvironmentCompile
+onAfterBuild
+onCloseBuild
+onExit</code></pre></div>
+<h3 id="dev">dev</h3>
+<div class="code-block"><pre><code>modifyRsbuildConfig
+modifyEnvironmentConfig
+onBeforeStartDevServer
+modifyBundlerChain
+modifyRspackConfig
+onBeforeCreateCompiler
+onAfterCreateCompiler
+onBeforeDevCompile
+onBeforeEnvironmentCompile
+onAfterStartDevServer
+modifyHTMLTags
+modifyHTML
+onAfterEnvironmentCompile
+onAfterDevCompile
+onCloseDevServer
+onExit</code></pre></div>
+<p>热更新重编译时，只会重走后半段：</p>
+<div class="code-block"><pre><code>onBeforeDevCompile → onBeforeEnvironmentCompile → modifyHTMLTags → modifyHTML
+→ onAfterEnvironmentCompile → onAfterDevCompile</code></pre></div>
+<p>这也是写插件时的一个重要判断依据：<strong>初始化逻辑放在 setup，重编译相关的逻辑放在 hook 回调</strong>。</p>
+<h2 id="multicompiler-的竞态处理">MultiCompiler 的竞态处理</h2>
+<p>多环境时，<code class="inline">onCompileDone</code> 用 <code class="inline">generation</code> 与 <code class="inline">compilationGeneration</code> 两个计数器：</p>
+<ul>
+<li><code class="inline">invalid</code> / <code class="inline">watchRun</code> 时递增 <code class="inline">generation</code>，表示新一轮编译开始；</li>
+<li><code class="inline">done</code> 回调中如果发现自己的 generation 已过期，就跳过异步环境 hook。</li>
+</ul>
+<p>这避免 watch 模式下旧编译的异步回调污染新编译结果。</p>
+<h2 id="小结">小结</h2>
+<p>编译链路可以记成四个动词：</p>
+<div class="code-block"><pre><code>归一化 → 生成配置 → 创建 Compiler → 执行并广播 hook</code></pre></div>
+<p>下一篇看 dev server 与 HMR 如何接入这条链路。</p><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · 构建流水线：逐步播放 dev / build 生命周期</h2><a class="demo-open" href="../demos/05-pipeline-lab.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/05-pipeline-lab.html" title="构建流水线：逐步播放 dev / build 生命周期" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <a class="prev" href="../source/03-plugin-system.html">← 03 · 插件系统：hook 是怎么跑起来的</a>
+    <a class="next" href="../source/05-dev-server.html">05 · 开发服务器与 HMR：一次热更新的旅程 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>Rsbuild 深入指南 · 基于 @rsbuild/core 2.x</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

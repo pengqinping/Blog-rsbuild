@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="构建工具出问题时最费时间的是「不知道哪一层出的错」。本文给你一套从配置、插件到产物的排查路径，并把常见错误信息对应到具体原因。">
+<title>06 · 调试、排错与构建产物分析 · Rsbuild 深入指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">RB</span><span>Rsbuild 深入指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../guide/index.html">入门实战</a><a href="../source/index.html">源码解析</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../guide/index.html">入门实战</a> / 06 · 调试、排错与构建产物分析</div>
+  <div class="article-head">
+    <span class="badge purple">高级</span>
+    <h1>06 · 调试、排错与构建产物分析</h1>
+    <p class="digest">构建工具出问题时最费时间的是「不知道哪一层出的错」。本文给你一套从配置、插件到产物的排查路径，并把常见错误信息对应到具体原因。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#先看配置-rsbuild-inspect">先看配置：rsbuild inspect</a><a href="#看日志-loglevel-与-debug">看日志：logLevel 与 DEBUG</a><a href="#看产物-rsdoctor">看产物：Rsdoctor</a><a href="#常见错误对照表">常见错误对照表</a><a href="#构建流程中的错误边界">构建流程中的错误边界</a><a href="#ci-中的注意事项">CI 中的注意事项</a><a href="#一个排查心法">一个排查心法</a><a href="#到这里你已掌握">到这里你已掌握</a></aside>
+    <article class="markdown"><h1 id="06-调试-排错与构建产物分析">06 · 调试、排错与构建产物分析</h1>
+<h2 id="先看配置-rsbuild-inspect">先看配置：rsbuild inspect</h2>
+<p><code class="inline">rsbuild inspect</code> 会把Rsbuild 配置、环境配置和生成的 Rspack 配置输出出来，可写到磁盘：</p>
+<div class="code-block"><div class="code-lang">bash</div><pre><code class="language-bash">npx rsbuild inspect</code></pre></div>
+<p>JavaScript API 也可以：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const rsbuild = await createRsbuild();
+const { rsbuildConfig, environmentConfigs, bundlerConfigs } =
+  await rsbuild.inspectConfig({ writeToDisk: true });</code></pre></div>
+<p>排查配置问题时，先问自己：</p>
+<ol>
+<li>我写的配置在归一化结果里出现了吗？</li>
+<li>插件的 <code class="inline">modifyRspackConfig</code> 改到的是哪一个环境的配置？</li>
+<li><code class="inline">tools.rspack</code> 的修改是否覆盖了插件的修改？</li>
+</ol>
+<h2 id="看日志-loglevel-与-debug">看日志：logLevel 与 DEBUG</h2>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export default defineConfig({
+  logLevel: 'verbose',
+});</code></pre></div>
+<p>Rsbuild 内部大量使用 <code class="inline">logger.debug</code>，调试模式下会打印插件注册、hook 调用等关键节点。源码里的 <code class="inline">logger.ts</code> 提供统一的 <code class="inline">info/warn/error/debug/ready/start</code> 输出。</p>
+<h2 id="看产物-rsdoctor">看产物：Rsdoctor</h2>
+<p>Rsdoctor 是 Rstack 生态的构建分析工具，能可视化：</p>
+<ul>
+<li>模块依赖图与重复依赖；</li>
+<li>loader / plugin 耗时；</li>
+<li>产物体积构成；</li>
+<li>构建时序。</li>
+</ul>
+<p>安装后按官方指引接入，通常在 <code class="inline">plugins</code> 中加一个插件即可。对于「构建慢」「包太大」「依赖重复」三类问题，它比肉眼翻 stats 高效得多。</p>
+<h2 id="常见错误对照表">常见错误对照表</h2>
+<div class="table-wrap"><table><thead><tr><th>报错 / 现象</th><th>常见原因</th><th>排查方向</th></tr></thead><tbody><tr><td><code class="inline">Rspack build failed.</code></td><td>编译阶段有 error</td><td>看上方 stats 中的模块错误；<code class="inline">context.buildState.hasErrors</code> 会触发这个顶层错误</td></tr><tr><td><code class="inline">"xxx" appears to be an Rsbuild plugin. It cannot be used as an Rspack plugin.</code></td><td>把 Rsbuild 插件放进了 Rspack 的 <code class="inline">plugins</code></td><td>用 <code class="inline">plugins</code> 配置注册；Rspack 插件才放进 <code class="inline">modifyRspackConfig</code></td></tr><tr><td><code class="inline">Find invalid Rspack config: "devServer"</code></td><td>在 Rspack 配置里写 <code class="inline">devServer</code></td><td>改用 Rsbuild 的 <code class="inline">server.*</code> 配置</td></tr><tr><td><code class="inline">Cannot access normalized config until modifyRsbuildConfig is called</code></td><td>过早调用 <code class="inline">getNormalizedConfig()</code></td><td>在 hook 回调里读取，例如 <code class="inline">onBeforeBuild</code></td></tr><tr><td><code class="inline">EnvironmentContext is readonly</code></td><td>试图修改环境上下文</td><td>用 <code class="inline">modifyEnvironmentConfig</code> 改配置</td></tr><tr><td><code class="inline">initConfigs() can only be called with the same action type</code></td><td>同一实例用不同 action 多次调用 <code class="inline">initConfigs</code></td><td>拆成不同实例或保持 action 一致</td></tr><tr><td>页面刷新正常但 HMR 不生效</td><td><code class="inline">dev.hmr</code> 关闭、WebSocket 被代理拦截</td><td>检查 <code class="inline">dev.hmr</code>、<code class="inline">server.host</code>、代理配置</td></tr><tr><td>构建产物 HTML 里脚本 404</td><td><code class="inline">output.assetPrefix</code> 与实际部署路径不符</td><td>改为相对路径或正确 CDN 前缀</td></tr><tr><td>新增插件没生效</td><td>插件未注册、环境不匹配</td><td>用 <code class="inline">rsbuild.getPlugins()</code> 检查</td></tr></tbody></table></div>
+<h2 id="构建流程中的错误边界">构建流程中的错误边界</h2>
+<p>源码 <code class="inline">build.ts</code> 的执行逻辑很清晰：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const { compiler, rspackConfigs } = await createCompiler(initOptions);
+registerBuildHook({ context, rspackConfigs, compiler, isWatch, ... });
+
+stats = await new Promise((resolve, reject) =&gt; {
+  compiler.run((err, stats) =&gt; {
+    compiler.close((closeErr) =&gt; {
+      if (err) reject(err);
+      else if (context.buildState.hasErrors) reject(new Error('Rspack build failed.'));
+      else resolve(stats);
+    });
+  });
+});</code></pre></div>
+<p>要点：</p>
+<ul>
+<li><code class="inline">compiler.run</code> 的 <code class="inline">err</code> 和构建错误是两条路径；</li>
+<li>构建错误通过 <code class="inline">context.buildState.hasErrors</code> 判断；</li>
+<li>无论成功失败都会调用 <code class="inline">compiler.close()</code>；</li>
+<li>watch 模式使用 <code class="inline">compiler.watch()</code>，返回 <code class="inline">{ stats: undefined, close }</code>。</li>
+</ul>
+<h2 id="ci-中的注意事项">CI 中的注意事项</h2>
+<ul>
+<li>缓存 <code class="inline">node_modules/.cache</code>；</li>
+<li>用 <code class="inline">NODE_ENV=production</code> 或 CLI 的 <code class="inline">build</code> 命令确保生产模式；</li>
+<li>构建失败时保留 stats 输出；</li>
+<li>多环境构建注意产物目录不要互相覆盖。</li>
+</ul>
+<h2 id="一个排查心法">一个排查心法</h2>
+<p>把问题定位到这五层中的一层，再动手：</p>
+<div class="code-block"><pre><code>配置文件 → 归一化结果 → Rspack 配置 → Compiler 编译 → 产物 / 浏览器</code></pre></div>
+<p>每一层都有对应工具：</p>
+<div class="table-wrap"><table><thead><tr><th>层</th><th>工具</th></tr></thead><tbody><tr><td>配置</td><td>直接读 <code class="inline">rsbuild.config.ts</code></td></tr><tr><td>归一化</td><td><code class="inline">rsbuild inspect</code></td></tr><tr><td>Rspack 配置</td><td><code class="inline">inspectConfig().bundlerConfigs</code></td></tr><tr><td>编译</td><td>stats、Rsdoctor、hook 日志</td></tr><tr><td>产物</td><td>打开 <code class="inline">dist/index.html</code>、检查资源 URL</td></tr></tbody></table></div>
+<h2 id="到这里你已掌握">到这里你已掌握</h2>
+<p>入门篇走完了完整链路：创建项目 → 写配置 → 用插件 → 上高级能力 → 排错。接下来进入源码解析篇，看看这些能力在 <code class="inline">packages/core/src</code> 中是怎么落地的。</p><div class="article-nav">
+    <a class="prev" href="../guide/05-advanced.html">← 05 · 高级能力：多环境、模块联邦与性能优化</a>
+    <span></span>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>Rsbuild 深入指南 · 基于 @rsbuild/core 2.x</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

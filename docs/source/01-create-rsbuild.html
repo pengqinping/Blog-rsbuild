@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="createRsbuild 是 Rsbuild 的总装配线。本文按真实源码顺序拆解它做了哪些事，并解释 context 中每个字段的用途以及只读 Proxy 的设计意图。">
+<title>01 · 实例诞生：createRsbuild 与 Context · Rsbuild 深入指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">RB</span><span>Rsbuild 深入指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../guide/index.html">入门实战</a><a href="../source/index.html">源码解析</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../source/index.html">源码解析</a> / 01 · 实例诞生：createRsbuild 与 Context</div>
+  <div class="article-head">
+    <span class="badge dark">源码</span>
+    <h1>01 · 实例诞生：createRsbuild 与 Context</h1>
+    <p class="digest">createRsbuild 是 Rsbuild 的总装配线。本文按真实源码顺序拆解它做了哪些事，并解释 context 中每个字段的用途以及只读 Proxy 的设计意图。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#入口函数">入口函数</a><a href="#第一步-加载环境变量">第一步：加载环境变量</a><a href="#第二步-处理配置来源">第二步：处理配置来源</a><a href="#第三步-创建-logger">第三步：创建 logger</a><a href="#第四步-创建-context">第四步：创建 context</a><a href="#context-的只读保护">Context 的只读保护</a><a href="#第五步-注册插件">第五步：注册插件</a><a href="#第六步-组装实例方法">第六步：组装实例方法</a><a href="#action-的设置">action 的设置</a><a href="#小结">小结</a></aside>
+    <article class="markdown"><h1 id="01-实例诞生-creatersbuild-与-context">01 · 实例诞生：createRsbuild 与 Context</h1>
+<h2 id="入口函数">入口函数</h2>
+<p><code class="inline">packages/core/src/createRsbuild.ts</code> 中，导出函数是：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export async function createRsbuild(
+  options: CreateRsbuildOptions = {},
+): Promise&lt;RsbuildInstance&gt;</code></pre></div>
+<p>它接收 <code class="inline">cwd</code>、<code class="inline">config</code>、<code class="inline">rsbuildConfig</code>、<code class="inline">loadEnv</code>、<code class="inline">callerName</code>、<code class="inline">environment</code> 等选项，返回一个 Rsbuild 实例。</p>
+<h2 id="第一步-加载环境变量">第一步：加载环境变量</h2>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const envs = options.loadEnv
+  ? loadEnv({ cwd: options.cwd, ...(typeof options.loadEnv === 'boolean' ? {} : options.loadEnv) })
+  : null;</code></pre></div>
+<p><code class="inline">loadEnv.ts</code> 负责读取 <code class="inline">.env</code> 系列文件，区分公开变量。随后 <code class="inline">applyEnvsToConfig</code> 把它们写入配置：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">config.source.define = {
+  ...envs.publicVars,
+  ...config.source.define,
+};</code></pre></div>
+<p>注意合并顺序：<strong>用户显式定义的 <code class="inline">source.define</code> 优先级更高</strong>。</p>
+<p>同时，env 文件路径会被加入：</p>
+<ul>
+<li><code class="inline">dev.watchFiles</code>，类型为 <code class="inline">restart</code>；</li>
+<li><code class="inline">performance.buildCache.buildDependencies</code>。</li>
+</ul>
+<p>这就解释了为什么改 <code class="inline">.env</code> 会重启 dev server，以及缓存为什么不会错误命中。</p>
+<h2 id="第二步-处理配置来源">第二步：处理配置来源</h2>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const configOrFactory = options.config ?? options.rsbuildConfig;
+let config = isFunction(configOrFactory) ? await configOrFactory() : configOrFactory;
+
+if (isLoadConfigResult(config)) {
+  loadConfigResult = config;
+  config = config.content;
+}
+config ||= {};</code></pre></div>
+<p>配置可以是：</p>
+<ul>
+<li>普通对象；</li>
+<li>返回对象的函数（异步也支持）；</li>
+<li><code class="inline">loadConfig()</code> 的结果对象（含 <code class="inline">content</code>、<code class="inline">filePath</code>、<code class="inline">dependencies</code>）。</li>
+</ul>
+<p>CLI 走的是最后一种，因为它还要知道配置文件依赖了哪些文件，以便监听重启。</p>
+<h2 id="第三步-创建-logger">第三步：创建 logger</h2>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const logger = config.customLogger ??
+  createLogger({ ...defaultLogger.options, level: defaultLogger.level });
+
+if (config.logLevel &amp;&amp; !isDebug()) {
+  logger.level = config.logLevel;
+}</code></pre></div>
+<p>每个实例有独立 logger，避免多个 Rsbuild 实例之间日志级别互相污染。</p>
+<h2 id="第四步-创建-context">第四步：创建 context</h2>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const pluginManager = createPluginManager(logger);
+const context = await createContext(
+  resolvedOptions, config, logger, loadConfigResult,
+);
+const getPluginAPI = initPluginAPI({ context, pluginManager });
+context.getPluginAPI = getPluginAPI;
+const globalPluginAPI = getPluginAPI();</code></pre></div>
+<p><code class="inline">createContext.ts</code> 里做了这些事：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const rootPath = userConfig.root
+  ? ensureAbsolutePath(cwd, userConfig.root)
+  : cwd;
+
+const rsbuildConfig = await withDefaultConfig(rootPath, userConfig);
+const cachePath = join(rootPath, 'node_modules', '.cache');
+const hooks = initHooks();
+
+return {
+  version: RSBUILD_VERSION,
+  rootPath,
+  configFile,
+  configFileDependencies,
+  distPath: '',
+  cachePath,
+  logger,
+  callerName: options.callerName,
+  bundlerType: 'rspack',
+  environments: {},
+  environmentList: [],
+  hooks,
+  restartManager: createRestartManager({ ... }),
+  config: { ...rsbuildConfig },
+  originalConfig: userConfig,
+  buildState: { stats: null, status: 'idle', hasErrors: false, time: {} },
+};</code></pre></div>
+<p>几个值得注意的字段：</p>
+<div class="table-wrap"><table><thead><tr><th>字段</th><th>用途</th></tr></thead><tbody><tr><td><code class="inline">originalConfig</code></td><td>用户原始配置，供 <code class="inline">getRsbuildConfig('original')</code> 读取</td></tr><tr><td><code class="inline">config</code></td><td>合并默认值后、可被插件修改的当前配置</td></tr><tr><td><code class="inline">normalizedConfig</code></td><td>归一化后的完整配置，由 <code class="inline">initConfigs</code> 填充</td></tr><tr><td><code class="inline">environments</code> / <code class="inline">environmentList</code></td><td>按名称与索引访问环境上下文</td></tr><tr><td><code class="inline">buildState</code></td><td>记录 stats、状态、是否有错误、各环境耗时</td></tr><tr><td><code class="inline">hooks</code></td><td>所有生命周期 hook 实例</td></tr><tr><td><code class="inline">restartManager</code></td><td>管理配置变更后的重启</td></tr></tbody></table></div>
+<h2 id="context-的只读保护">Context 的只读保护</h2>
+<p><code class="inline">createContext.ts</code> 提供两个 Proxy：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export function createPublicContext(context) {
+  const exposedKeys = ['action', 'version', 'rootPath', 'configFile',
+    'configFileDependencies', 'distPath', 'devServer', 'cachePath',
+    'callerName', 'bundlerType'];
+
+  return new Proxy(context, {
+    get(target, prop) {
+      if (exposedKeys.includes(prop)) return target[prop];
+      return undefined;
+    },
+    set(target, prop, newValue) {
+      target.logger.error(`Context is readonly...`);
+      return true;
+    },
+  });
+}</code></pre></div>
+<p><code class="inline">api.context</code> 拿到的是这个 public context：只能读白名单字段，写入会被拦下并打印错误。环境上下文也用 Proxy 保护，唯一可写字段是 <code class="inline">manifest</code>。</p>
+<p>这是典型的<strong>核心状态受控暴露</strong>：插件能读到必要的构建信息，但不能任意篡改内部状态。</p>
+<h2 id="第五步-注册插件">第五步：注册插件</h2>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">applyDefaultPlugins(pluginManager, context);</code></pre></div>
+<p>内置插件按严格顺序注册，源码注释里特别说明：<code class="inline">pluginCleanOutput()</code> 必须在 <code class="inline">pluginHtml()</code> 之前，否则清理目录时可能把刚生成的 HTML 删掉。</p>
+<p>之后才处理用户配置中的插件：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">if (config.plugins) {
+  const plugins = await getFlattenedPlugins(config.plugins);
+  rsbuild.addPlugins(plugins);
+}
+
+if (config.environments) {
+  // 按环境注册 environmentConfig.plugins
+}</code></pre></div>
+<p><code class="inline">getFlattenedPlugins</code> 会递归 <code class="inline">flat(Infinity)</code> 并 <code class="inline">await</code> 所有 Promise，所以插件配置支持嵌套数组和异步插件。</p>
+<h2 id="第六步-组装实例方法">第六步：组装实例方法</h2>
+<p>返回的 <code class="inline">rsbuild</code> 对象是几组方法的集合：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const rsbuild = {
+  logger,
+  build,
+  preview,
+  startDevServer,
+  createCompiler,
+  createDevServer,
+  inspectConfig,
+  initConfigs,
+  ...pick(pluginManager, [
+    'addPlugins', 'getPlugins', 'removePlugins', 'isPluginExists',
+  ]),
+  ...pick(globalPluginAPI, [
+    'context', 'expose', 'getRsbuildConfig', 'getNormalizedConfig',
+    'modifyEnvironmentConfig', 'modifyRsbuildConfig',
+    'onBeforeBuild', 'onAfterBuild', 'onBeforeStartDevServer', ...
+  ]),
+};</code></pre></div>
+<p>也就是说，JavaScript API 上的 <code class="inline">rsbuild.onBeforeBuild()</code> 和插件里的 <code class="inline">api.onBeforeBuild()</code> 本质是<strong>同一个 hook 的两个入口</strong>。</p>
+<h2 id="action-的设置">action 的设置</h2>
+<p>每个命令入口都会先设置 <code class="inline">context.action</code> 与 <code class="inline">NODE_ENV</code>：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const build = async (options = {}) =&gt; {
+  context.action = 'build';
+  if (!getNodeEnv()) setNodeEnv('production');
+  return baseBuild({ context, pluginManager, rsbuildOptions }, options);
+};
+
+const startDevServer = async (options = {}) =&gt; {
+  context.action = 'dev';
+  if (!getNodeEnv()) setNodeEnv('development');
+  // ...
+};</code></pre></div>
+<p><code class="inline">context.action</code> 会影响后续行为，比如 dev 模式下才生成 <code class="inline">webSocketToken</code>。</p>
+<h2 id="小结">小结</h2>
+<p><code class="inline">createRsbuild</code> 自己不实现任何构建逻辑，它做的是：</p>
+<div class="code-block"><pre><code>解析输入 → 建 context → 建插件系统 → 注册插件 → 把方法拼成实例</code></pre></div>
+<p>真正干活的是 <code class="inline">build()</code>、<code class="inline">startDevServer()</code> 里调用的 <code class="inline">initConfigs</code> 和 <code class="inline">createCompiler</code>，这就是后面两篇的主题。</p><div class="article-nav">
+    <a class="prev" href="../source/00-source-map.html">← 00 · 源码地图：从哪里开始读 Rsbuild</a>
+    <a class="next" href="../source/02-config-system.html">02 · 配置系统：从文件到归一化配置 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>Rsbuild 深入指南 · 基于 @rsbuild/core 2.x</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

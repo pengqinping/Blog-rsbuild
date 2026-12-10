@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Demo · 插件与编译规则实验室</title>
+<link rel="stylesheet" href="assets/demo.css">
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+</head>
+<body>
+<div id="app" class="demo-wrap" v-cloak>
+  <div class="demo-head">
+    <span class="demo-tag">进阶 · Demo 02</span>
+    <h1>插件实验室：一个插件到底往编译链里加了什么</h1>
+    <p class="demo-desc">选择框架插件与源文件类型，看构建规则是否命中，以及缺少插件时会发生什么。</p>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <span class="label">框架插件</span>
+      <select v-model="framework">
+        <option value="none">不注册框架插件</option>
+        <option value="react">@rsbuild/plugin-react</option>
+        <option value="vue">@rsbuild/plugin-vue</option>
+      </select>
+      <span class="label">源文件</span>
+      <select v-model="file">
+        <option value="ts">src/utils.ts</option>
+        <option value="tsx">src/App.tsx</option>
+        <option value="vue">src/App.vue</option>
+        <option value="css">src/index.css</option>
+      </select>
+      <button class="ghost" @click="framework = 'none'">移除插件</button>
+    </div>
+    <div style="margin-top:12px">
+      <pre class="value-box" style="white-space:pre-wrap;margin:0">{{ pluginCode }}</pre>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="spread" style="margin-bottom:10px">
+      <span class="badge green">规则匹配结果</span>
+      <span class="badge" :class="result.ok ? 'green' : 'red'">{{ result.ok ? '命中' : '未命中' }}</span>
+    </div>
+    <div class="log" style="max-height:none">
+      <div v-for="(line, i) in result.lines" :key="i" v-html="line"></div>
+    </div>
+    <div class="tip" style="margin-top:12px">{{ result.tip }}</div>
+  </div>
+
+  <div class="panel">
+    <h2 style="margin-top:0">这背后发生了什么</h2>
+    <div class="row">
+      <span class="flow-step">插件 setup(api)</span><span class="flow-arrow">→</span>
+      <span class="flow-step">modifyBundlerChain</span><span class="flow-arrow">→</span>
+      <span class="flow-step">module.rules</span><span class="flow-arrow">→</span>
+      <span class="flow-step">loader 处理源码</span>
+    </div>
+    <div class="hint" style="margin-top:12px">
+      官方框架插件本质是 Rsbuild 插件：它们在 setup 中注册 hook，往 chain 里加入 rule 与 loader。
+      自己写插件时，用 api.transform 可以达到同样效果，但不必手动拼 rule。
+    </div>
+  </div>
+</div>
+
+<script>
+const { createApp, ref, computed } = Vue
+
+createApp({
+  setup() {
+    const framework = ref('react')
+    const file = ref('tsx')
+
+    const pluginCode = computed(() => {
+      if (framework.value === 'none') return 'export default defineConfig({\n  plugins: []\n})'
+      if (framework.value === 'react') return "import { pluginReact } from '@rsbuild/plugin-react'\n\nexport default defineConfig({\n  plugins: [pluginReact()]\n})"
+      return "import { pluginVue } from '@rsbuild/plugin-vue'\n\nexport default defineConfig({\n  plugins: [pluginVue()]\n})"
+    })
+
+    const result = computed(() => {
+      const f = framework.value
+      const ext = file.value
+      const lines = []
+      let ok = false
+      let tip = ''
+
+      lines.push('<span class="dim"># 遍历 module.rules</span>')
+      lines.push('rule[js/ts]  test: /\\.[jt]sx?$/  →  builtin:swc-loader')
+
+      if (ext === 'ts') {
+        ok = true
+        lines.push('<span class="hot">✓ ' + file.value + ' 命中 rule[js/ts]</span>')
+        lines.push('  SWC 转译 TypeScript → 输出 JS')
+        tip = 'TS 文件不需要框架插件即可处理：Rsbuild 内置 SWC 插件已经覆盖了 .ts/.js 的转译。'
+      } else if (ext === 'tsx') {
+        if (f === 'react') {
+          ok = true
+          lines.push('<span class="hot">✓ ' + file.value + ' 命中 rule[js/ts] + JSX 转换</span>')
+          lines.push('  SWC parser: { jsx: true }, transform.react: automatic')
+          lines.push('  注入 React Refresh 运行时（dev）')
+          tip = 'pluginReact 的作用不是"让 SWC 认识 TS"，而是打开 JSX 转换并接入 React Refresh。移除插件后 .tsx 会在语法解析阶段报错。'
+        } else {
+          lines.push('<span class="hot">✗ ' + file.value + ' 命 rule[js/ts]，但 JSX 语法无法解析</span>')
+          tip = '文件后缀匹配了通用 JS rule，但没有插件开启 JSX transform，构建会在解析 <App /> 时失败。'
+        }
+      } else if (ext === 'vue') {
+        if (f === 'vue') {
+          ok = true
+          lines.push('<span class="hot">✓ ' + file.value + ' 命中 rule[vue]</span>')
+          lines.push('  vue-loader 拆分 template / script / style')
+          lines.push('  script 再进入 rule[js/ts] 由 SWC 处理')
+          tip = 'pluginVue 注册了专门处理 .vue 的 rule。SFC 被拆成多个 block，每个 block 再走各自的 loader 链。'
+        } else {
+          lines.push('<span class="hot">✗ 没有任何 rule 匹配 .vue</span>')
+          tip = '没有 plugin-vue 时，.vue 文件被当作未知资源，构建会报 "Module parse failed"。'
+        }
+      } else if (ext === 'css') {
+        ok = true
+        lines.push('<span class="hot">✓ ' + file.value + ' 命中 rule[css]</span>')
+        lines.push('  builtin:lightningcss-loader → css-extract / style-loader')
+        tip = 'CSS 处理是内置插件提供的，与框架插件无关。生产环境抽取为独立文件，开发环境可注入 style 标签。'
+      }
+
+      return { ok, lines, tip }
+    })
+
+    return { framework, file, pluginCode, result }
+  }
+}).mount('#app')
+</script>
+</body>
+</html>

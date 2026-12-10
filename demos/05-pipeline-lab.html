@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Demo · 构建流水线模拟器</title>
+<link rel="stylesheet" href="assets/demo.css">
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+</head>
+<body>
+<div id="app" class="demo-wrap" v-cloak>
+  <div class="demo-head">
+    <span class="demo-tag">源码 · Demo 05</span>
+    <h1>构建流水线：逐步播放一次 dev / build 的生命周期</h1>
+    <p class="demo-desc">选择命令，点「下一步」或「自动播放」。观察 hook 顺序，以及热更新时只重走哪一段。</p>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <span class="label">模式</span>
+      <select v-model="action" @change="reset">
+        <option value="build">rsbuild build</option>
+        <option value="dev">rsbuild dev</option>
+      </select>
+      <button @click="next" :disabled="index >= steps.length - 1">下一步</button>
+      <button class="ghost" @click="togglePlay">{{ playing ? '暂停' : '自动播放' }}</button>
+      <button class="ghost" @click="rebuild">模拟{{ action === 'dev' ? '热更新' : 'watch 重编译' }}</button>
+      <button class="ghost" @click="reset">重置</button>
+    </div>
+    <div class="bar" style="margin-top:14px"><i :style="{ width: progress + '%' }"></i></div>
+    <div class="label" style="margin-top:6px">步骤 {{ index + 1 }} / {{ steps.length }}</div>
+  </div>
+
+  <div class="panel">
+    <div style="max-height:260px;overflow:auto">
+      <ul class="list">
+        <li v-for="(s, i) in steps" :key="s[0]" :class="i < index ? 'done' : ''"
+            :style="i === index ? 'background:#eef4ff;border-radius:6px' : ''">
+          <span class="badge" :class="i === index ? 'green' : ''">{{ i + 1 }}</span>
+          <span style="font-family:ui-monospace,Menlo,monospace">{{ s[0] }}</span>
+          <span class="label" style="margin-left:auto">{{ s[1] }}</span>
+        </li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="label">当前阶段</div>
+    <div style="font-size:16px;font-weight:700;margin:4px 0 8px">{{ current ? current[0] : '尚未开始' }}</div>
+    <div class="tip">{{ current ? current[2] : '点「下一步」或「自动播放」开始。' }}</div>
+  </div>
+
+  <div class="panel">
+    <h2 style="margin-top:0">这背后发生了什么</h2>
+    <div class="hint">
+      registerBuildHook / registerDevHook 把 Rsbuild hook 挂到 Rspack Compiler 的 run、watchRun 与 done 上。
+      重编译时只走「编译期」那一段；配置修改类 hook 只在初始化阶段执行一次。
+    </div>
+  </div>
+</div>
+
+<script>
+const { createApp, ref, computed, onUnmounted } = Vue
+
+const buildSteps = [
+  ['modifyRsbuildConfig', '配置阶段', '全局 hook：修改基础配置，此时插件已初始化完毕。'],
+  ['modifyEnvironmentConfig', '配置阶段', '环境 hook：按 environments 分别修改配置。'],
+  ['modifyBundlerChain', '配置阶段', '通过 rspack-chain 修改规则与插件。'],
+  ['modifyRspackConfig', '配置阶段', '修改 chain.toConfig() 得到的 Rspack 配置对象。'],
+  ['onBeforeCreateCompiler', 'Compiler', '拿到 bundlerConfigs，Compiler 还没创建。'],
+  ['onAfterCreateCompiler', 'Compiler', 'Compiler 已创建，尚未开始编译。'],
+  ['onBeforeBuild', '编译期', '生产构建前触发，可访问 isWatch 与 environments。'],
+  ['onBeforeEnvironmentCompile', '编译期', '每个环境编译前分别触发。'],
+  ['modifyHTMLTags', 'HTML', '修改注入 HTML 的 headTags / bodyTags。'],
+  ['modifyHTML', 'HTML', '修改最终 HTML 字符串，在 html.tags 之后。'],
+  ['onAfterEnvironmentCompile', '编译期', '单环境编译完成，拿到 stats 与耗时。'],
+  ['onAfterBuild', '编译期', '全部环境完成后触发一次（MultiCompiler 会等待所有子 compiler）。'],
+  ['onCloseBuild', '收尾', '关闭构建实例时触发。'],
+  ['onExit', '收尾', '进程退出前触发，只能执行同步代码。']
+]
+
+const devSteps = [
+  ['modifyRsbuildConfig', '配置阶段', '全局 hook：修改基础配置。'],
+  ['modifyEnvironmentConfig', '配置阶段', '环境 hook：按环境修改配置。'],
+  ['onBeforeStartDevServer', '服务启动', '默认 middleware 尚未注册；返回 callback 可在其后注册。'],
+  ['modifyBundlerChain', '配置阶段', '通过 rspack-chain 修改规则。'],
+  ['modifyRspackConfig', '配置阶段', '修改最终 Rspack 配置对象。'],
+  ['onBeforeCreateCompiler', 'Compiler', 'Compiler 创建前。'],
+  ['onAfterCreateCompiler', 'Compiler', 'Compiler 创建后、编译前。'],
+  ['onBeforeDevCompile', '编译期', '每次开发编译前触发。'],
+  ['onBeforeEnvironmentCompile', '编译期', '每个环境编译前触发。'],
+  ['onAfterStartDevServer', '服务启动', '可拿到 port 与 routes。'],
+  ['modifyHTMLTags', 'HTML', '修改 HTML tags。'],
+  ['modifyHTML', 'HTML', '修改最终 HTML。'],
+  ['onAfterEnvironmentCompile', '编译期', '单环境编译完成。'],
+  ['onAfterDevCompile', '编译期', '开发构建完成，热更新每次都会走到这里。'],
+  ['onCloseDevServer', '收尾', 'dev server 关闭时触发。'],
+  ['onExit', '收尾', '进程退出前触发，仅同步代码。']
+]
+
+createApp({
+  setup() {
+    const action = ref('build')
+    const index = ref(-1)
+    const playing = ref(false)
+    const steps = ref(buildSteps.slice())
+    let timer = null
+
+    const current = computed(() => index.value >= 0 ? steps.value[index.value] : null)
+    const progress = computed(() => index.value < 0 ? 0 : Math.round((index.value + 1) / steps.value.length * 100))
+
+    const stop = () => {
+      if (timer) clearInterval(timer)
+      timer = null
+      playing.value = false
+    }
+
+    const next = () => {
+      if (index.value < steps.value.length - 1) index.value++
+      else stop()
+    }
+
+    const reset = () => {
+      stop()
+      steps.value = action.value === 'dev' ? devSteps.slice() : buildSteps.slice()
+      index.value = -1
+    }
+
+    const togglePlay = () => {
+      if (playing.value) return stop()
+      if (index.value >= steps.value.length - 1) index.value = -1
+      playing.value = true
+      timer = setInterval(next, 850)
+    }
+
+    const rebuild = () => {
+      stop()
+      steps.value = action.value === 'dev'
+        ? [
+            ['onBeforeDevCompile', '重编译', '热更新开始，重新触发开发编译前 hook。'],
+            ['onBeforeEnvironmentCompile', '重编译', '每个环境编译前触发。'],
+            ['modifyHTMLTags', 'HTML', '重新计算 HTML tags。'],
+            ['modifyHTML', 'HTML', '重新生成 HTML 内容。'],
+            ['onAfterEnvironmentCompile', '重编译', '单环境编译完成。'],
+            ['onAfterDevCompile', '重编译', '推送 HMR 消息给浏览器客户端。']
+          ]
+        : [
+            ['onBeforeBuild', '重编译', 'watch 模式下再次触发生产构建前 hook。'],
+            ['onBeforeEnvironmentCompile', '重编译', '每个环境编译前触发。'],
+            ['modifyHTMLTags', 'HTML', '重新计算 HTML tags。'],
+            ['modifyHTML', 'HTML', '重新生成 HTML 内容。'],
+            ['onAfterEnvironmentCompile', '重编译', '单环境编译完成。'],
+            ['onAfterBuild', '重编译', '本次 watch 构建完成。']
+          ]
+      index.value = -1
+      next()
+    }
+
+    onUnmounted(stop)
+
+    return { action, index, playing, steps, current, progress, next, reset, togglePlay, rebuild }
+  }
+}).mount('#app')
+</script>
+</body>
+</html>

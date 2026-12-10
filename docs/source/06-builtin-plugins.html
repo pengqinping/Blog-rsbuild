@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="Rsbuild 的「开箱即用」来自三十多个内置插件。本文按功能分组盘点这些插件，并解释 loader、rspack plugin 与 Rsbuild 插件三层之间的关系。">
+<title>06 · 内置插件与资源处理：Rsbuild 的能力从哪来 · Rsbuild 深入指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">RB</span><span>Rsbuild 深入指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../guide/index.html">入门实战</a><a href="../source/index.html">源码解析</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../source/index.html">源码解析</a> / 06 · 内置插件与资源处理：Rsbuild 的能力从哪来</div>
+  <div class="article-head">
+    <span class="badge dark">源码</span>
+    <h1>06 · 内置插件与资源处理：Rsbuild 的能力从哪来</h1>
+    <p class="digest">Rsbuild 的「开箱即用」来自三十多个内置插件。本文按功能分组盘点这些插件，并解释 loader、rspack plugin 与 Rsbuild 插件三层之间的关系。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#内置插件全景">内置插件全景</a><a href="#三层扩展点的关系">三层扩展点的关系</a><a href="#loader-目录">loader 目录</a><a href="#rspack-plugins-目录">rspack-plugins 目录</a><a href="#processassets-的-stage-映射">processAssets 的 stage 映射</a><a href="#实战-写一个处理-markdown-的插件">实战：写一个处理 Markdown 的插件</a><a href="#小结">小结</a><a href="#全系列完">全系列完</a></aside>
+    <article class="markdown"><h1 id="06-内置插件与资源处理-rsbuild-的能力从哪来">06 · 内置插件与资源处理：Rsbuild 的能力从哪来</h1>
+<h2 id="内置插件全景">内置插件全景</h2>
+<p><code class="inline">createRsbuild.ts</code> 中的 <code class="inline">applyDefaultPlugins</code> 是一次性注册所有内置插件的地方。按职责分组：</p>
+<div class="table-wrap"><table><thead><tr><th>分组</th><th>插件</th><th>职责</th></tr></thead><tbody><tr><td>基础</td><td><code class="inline">pluginBasic</code>、<code class="inline">pluginEntry</code>、<code class="inline">pluginTarget</code>、<code class="inline">pluginResolve</code></td><td>入口、目标、解析规则</td></tr><tr><td>输出</td><td><code class="inline">pluginOutput</code>、<code class="inline">pluginAsset</code>、<code class="inline">pluginWasm</code>、<code class="inline">pluginNodeAddons</code>、<code class="inline">pluginExternals</code></td><td>产物路径、静态资源、WASM、externals</td></tr><tr><td>样式</td><td><code class="inline">pluginCss</code>、<code class="inline">pluginBuiltinCss</code></td><td>CSS 处理与 CSS Modules</td></tr><tr><td>JS</td><td><code class="inline">pluginSwc</code>、<code class="inline">pluginDefine</code>、<code class="inline">pluginMinimize</code>、<code class="inline">pluginSourceMap</code></td><td>转译、常量注入、压缩、Source Map</td></tr><tr><td>HTML</td><td><code class="inline">pluginHtml</code>、<code class="inline">pluginAppIcon</code></td><td>HTML 生成与注入</td></tr><tr><td>拆包</td><td><code class="inline">pluginSplitChunks</code>、<code class="inline">pluginInlineChunk</code></td><td>chunk 策略与内联</td></tr><tr><td>性能</td><td><code class="inline">pluginCache</code>、<code class="inline">pluginFileSize</code>、<code class="inline">pluginProgress</code>、<code class="inline">pluginResourceHints</code>、<code class="inline">pluginRspackProfile</code></td><td>缓存、体积提示、进度、资源提示</td></tr><tr><td>功能</td><td><code class="inline">pluginServer</code>、<code class="inline">pluginManifest</code>、<code class="inline">pluginModuleFederation</code>、<code class="inline">pluginLazyCompilation</code>、<code class="inline">pluginSri</code>、<code class="inline">pluginNonce</code>、<code class="inline">pluginWorker</code>、<code class="inline">pluginCleanOutput</code></td><td>服务、清单、联邦、懒编译、安全、Worker、清理</td></tr></tbody></table></div>
+<p>源码中特别注明：<code class="inline">pluginCleanOutput()</code> 必须在 <code class="inline">pluginHtml()</code> 之前注册，否则清理产物目录时可能删掉刚生成的 HTML。这类顺序约束是阅读内置插件时最值得留意的信息。</p>
+<h2 id="三层扩展点的关系">三层扩展点的关系</h2>
+<div class="code-block"><pre><code>Rsbuild 插件（api）
+   ├─ 修改 Rsbuild 配置（modifyRsbuildConfig / modifyEnvironmentConfig）
+   ├─ 修改 rspack-chain（modifyBundlerChain）
+   ├─ 修改 Rspack 配置（modifyRspackConfig）
+   ├─ api.transform   → loader/transformLoader.mjs + module rule
+   ├─ api.processAssets → Rspack compilation.hooks.processAssets
+   └─ api.resolve     → normalModuleFactory.hooks.resolve</code></pre></div>
+<p>所以：</p>
+<ul>
+<li>想改「用户意图层」配置 → Rsbuild 配置 hook；</li>
+<li>想加 loader/规则 → <code class="inline">api.transform</code> 或 <code class="inline">tools.bundlerChain</code>；</li>
+<li>想处理最终产物 → <code class="inline">api.processAssets</code>；</li>
+<li>想介入模块解析 → <code class="inline">api.resolve</code>；</li>
+<li>想在打包过程深处动手 → Rspack 插件。</li>
+</ul>
+<h2 id="loader-目录">loader 目录</h2>
+<p>包内自带的 loader 包括：</p>
+<div class="table-wrap"><table><thead><tr><th>loader</th><th>用途</th></tr></thead><tbody><tr><td><code class="inline">transformLoader.mjs</code></td><td>执行 <code class="inline">api.transform</code> 注册的 handler</td></tr><tr><td><code class="inline">transformRawLoader.mjs</code></td><td>处理 Buffer 输入的 transform</td></tr><tr><td>其他辅助 loader</td><td>处理特定资源转换</td></tr></tbody></table></div>
+<p><code class="inline">api.transform</code> 的实现在 <code class="inline">initPluginAPI.ts</code> 中：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const id = `rsbuild-transform-${transformId++}`;
+transformer[id] = handler;
+
+hooks.modifyBundlerChain.tapEnvironment({
+  environment,
+  handler: (chain, { target, environment: environmentContext }) =&gt; {
+    const rule = chain.module.rule(id);
+    if (descriptor.test) rule.test(descriptor.test);
+    const use = rule.use(id)
+      .loader(loaderPath)
+      .options({ id, getEnvironment: () =&gt; environmentContext });
+  },
+});</code></pre></div>
+<p>handler 存在 <code class="inline">transformer</code> 对象中，loader 运行时通过 <code class="inline">compiler.__rsbuildTransformer[id]</code> 取回。</p>
+<h2 id="rspack-plugins-目录">rspack-plugins 目录</h2>
+<p>这里放的是 Rsbuild 自己实现的 Rspack 插件，用于完成那些必须深入 compilation 的事情，比如：</p>
+<ul>
+<li>资源内联；</li>
+<li>HTML 相关处理；</li>
+<li>模块联邦配置适配；</li>
+<li>Manifest 生成。</li>
+</ul>
+<p>它们由内置 Rsbuild 插件通过 <code class="inline">api.modifyRspackConfig</code> 注入，最终出现在 Rspack 配置的 <code class="inline">plugins</code> 数组中。</p>
+<h2 id="processassets-的-stage-映射">processAssets 的 stage 映射</h2>
+<p><code class="inline">api.processAssets</code> 的 <code class="inline">stage</code> 是语义化字符串，<code class="inline">initPluginAPI.ts</code> 里映射到 Rspack 常量：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const mapProcessAssetsStage = (stage) =&gt; {
+  switch (stage) {
+    case 'additional': return Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL;
+    case 'pre-process': return Compilation.PROCESS_ASSETS_STAGE_PRE_PROCESS;
+    case 'derived': return Compilation.PROCESS_ASSETS_STAGE_DERIVED;
+    case 'additions': return Compilation.PROCESS_ASSETS_STAGE_ADDITIONS;
+    case 'optimize': return Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE;
+    case 'optimize-size': return Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE;
+    case 'summarize': return Compilation.PROCESS_ASSETS_STAGE_SUMMARIZE;
+    case 'report': return Compilation.PROCESS_ASSETS_STAGE_REPORT;
+    // ...
+  }
+};</code></pre></div>
+<p>写插件时选错 stage 会导致「代码执行了但产物没变」，因为那个阶段资产还没生成或已经被后续阶段覆盖。</p>
+<h2 id="实战-写一个处理-markdown-的插件">实战：写一个处理 Markdown 的插件</h2>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">import type { RsbuildPlugin } from '@rsbuild/core';
+
+export const pluginMarkdown = (): RsbuildPlugin =&gt; ({
+  name: 'plugin-markdown',
+  setup(api) {
+    api.transform({ test: /\.md$/ }, ({ code }) =&gt; ({
+      code: `export default ${JSON.stringify(code)};`,
+    }));
+  },
+});</code></pre></div>
+<p>这段代码背后发生的事：</p>
+<ol>
+<li><code class="inline">api.transform</code> 注册一个环境 hook；</li>
+<li>每次生成 Rspack 配置时，往 chain 加一条 rule；</li>
+<li><code class="inline">.md</code> 文件命中 rule 后进入 <code class="inline">transformLoader.mjs</code>；</li>
+<li>loader 根据 id 找到你的 handler，拿到返回值作为最终模块代码。</li>
+</ol>
+<h2 id="小结">小结</h2>
+<p>Rsbuild 的架构可以归纳为三层：</p>
+<div class="table-wrap"><table><thead><tr><th>层</th><th>代表</th><th>特点</th></tr></thead><tbody><tr><td>语义配置层</td><td><code class="inline">source.<em></code>、<code class="inline">output.</em></code></td><td>用户友好，跨 bundler 稳定</td></tr><tr><td>插件 API 层</td><td><code class="inline">api.transform</code>、<code class="inline">api.processAssets</code></td><td>简洁，屏蔽底层样板代码</td></tr><tr><td>Rspack 层</td><td><code class="inline">modifyRspackConfig</code>、Rspack 插件</td><td>强大，能控制打包每个细节</td></tr></tbody></table></div>
+<p>越往下能力越强，稳定性承诺越弱。优先用上层 API，必要时再下沉。</p>
+<h2 id="全系列完">全系列完</h2>
+<p>从入门到源码，你已经走完一条完整路径：</p>
+<div class="code-block"><pre><code>创建项目 → 配置 → 插件 → 高级能力 → 排错
+   ↓
+createRsbuild → Context → 配置系统 → 插件系统 → 编译链路 → Dev Server → 内置插件</code></pre></div>
+<p>下一步建议： clone 仓库，按本系列的文件顺序断点调试一次 <code class="inline">rsbuild build</code>，把抽象调用链变成你自己的肌肉记忆。</p><div class="article-nav">
+    <a class="prev" href="../source/05-dev-server.html">← 05 · 开发服务器与 HMR：一次热更新的旅程</a>
+    <a class="next" href="../source/07-vant-cli-case.html">07 · 实战案例：Vant CLI 如何用 Rsbuild 打造组件库文档站 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>Rsbuild 深入指南 · 基于 @rsbuild/core 2.x</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

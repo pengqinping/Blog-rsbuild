@@ -1,0 +1,37 @@
+# 依赖
+node_modules/
+.pnp
+.pnp.js
+
+# 系统 / 编辑器
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/
+
+# 日志
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# 环境变量
+.env
+.env.*
+!.env.example
+
+# 缓存 / 临时文件
+.cache/
+.parcel-cache/
+.turbo/
+coverage/
+tmp/
+temp/
+
+# 本地代理笔记，不发布到公开仓库
+.workbuddy/
+
+# 注意：docs/ 是 GitHub Pages 的发布产物，必须提交

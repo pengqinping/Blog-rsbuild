@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Demo · 源码地图</title>
+<link rel="stylesheet" href="assets/demo.css">
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+</head>
+<body>
+<div id="app" class="demo-wrap" v-cloak>
+  <div class="demo-head">
+    <span class="demo-tag">源码 · Demo 03</span>
+    <h1>源码地图：点击模块，看清它在哪一环</h1>
+    <p class="demo-desc">点击左侧模块名，查看职责、关键文件与上下游依赖。建议按推荐顺序阅读。</p>
+  </div>
+
+  <div class="panel">
+    <div class="row" style="margin-bottom:12px">
+      <button v-for="m in modules" :key="m.id" class="ghost" @click="current = m.id">
+        {{ m.short }}
+      </button>
+    </div>
+    <div class="spread">
+      <div>
+        <div class="label">当前模块</div>
+        <div style="font-size:18px;font-weight:700">{{ active.title }}</div>
+      </div>
+      <span class="badge green">推荐顺序 #{{ active.order }}</span>
+    </div>
+    <div style="margin-top:12px">{{ active.desc }}</div>
+  </div>
+
+  <div class="panel">
+    <div class="label">关键文件</div>
+    <pre class="value-box" style="white-space:pre-wrap;margin:8px 0 0">{{ active.files }}</pre>
+    <div class="label" style="margin-top:14px">上下游</div>
+    <div style="margin-top:6px">
+      <span class="flow-step">{{ active.up }}</span><span class="flow-arrow">→</span>
+      <span class="flow-step">{{ active.short }}</span><span class="flow-arrow">→</span>
+      <span class="flow-step">{{ active.down }}</span>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2 style="margin-top:0">一条主线串起来</h2>
+    <div class="tip">
+      createRsbuild 负责装配，Context 保存状态，配置系统与插件系统生成 Rspack 配置，
+      编译链路创建并执行 Compiler，Dev Server 与内置插件分别负责开发体验和开箱即用能力。
+    </div>
+    <div class="hint" style="margin-top:12px">
+      读源码时不要按文件名顺序读。沿着 build() 的调用链跳，遇到陌生概念再回到这里定位模块。
+    </div>
+  </div>
+</div>
+
+<script>
+const { createApp, ref, computed } = Vue
+
+const modules = [
+  {
+    id: 'entry', short: 'createRsbuild', order: 1,
+    title: '实例装配入口',
+    desc: '加载环境变量与配置、创建 Context、注册内置插件与用户插件，最后把 build / dev / preview 等 API 拼成一个实例返回。',
+    files: 'packages/core/src/\n  createRsbuild.ts\n  index.ts',
+    up: 'CLI / JavaScript API', down: 'Context + 插件系统'
+  },
+  {
+    id: 'context', short: 'Context', order: 2,
+    title: '构建状态中心',
+    desc: '保存 rootPath、config、hooks、environments、buildState 等。对外通过 Proxy 暴露只读白名单，防止插件篡改内部状态。',
+    files: 'packages/core/src/\n  createContext.ts\n  createPublicContext()\n  updateEnvironmentContext()',
+    up: 'createRsbuild', down: '配置系统 / 插件系统'
+  },
+  {
+    id: 'config', short: '配置系统', order: 3,
+    title: '从用户配置到归一化配置',
+    desc: '加载配置文件与 .env，合并默认配置，按 environments 拆分为多份配置，最终写入 context.normalizedConfig。',
+    files: 'packages/core/src/\n  loadConfig.ts\n  loadEnv.ts\n  defaultConfig.ts\n  mergeConfig.ts\n  initConfigs.ts',
+    up: 'Context', down: 'generateRspackConfig'
+  },
+  {
+    id: 'plugin', short: '插件系统', order: 4,
+    title: 'Hook 与插件 API',
+    desc: '定义 pre/default/post 三组 hook，区分 callChain 与 callBatch；把 api.transform、api.processAssets 桥接到底层 Rspack。',
+    files: 'packages/core/src/\n  hooks.ts\n  initPlugins.ts\n  pluginManager.ts\n  plugins/',
+    up: 'Context', down: '编译链路 / Dev Server'
+  },
+  {
+    id: 'compiler', short: '编译链路', order: 5,
+    title: '配置到 Compiler',
+    desc: 'generateRspackConfig 依次执行 modifyBundlerChain 与 modifyRspackConfig；createCompiler 创建 Compiler；build 调用 run/watch 并广播生命周期 hook。',
+    files: 'packages/core/src/\n  rspackConfig.ts\n  configChain.ts\n  createCompiler.ts\n  build.ts',
+    up: '配置系统 + 插件系统', down: '产物 / Dev Server'
+  },
+  {
+    id: 'server', short: 'Dev Server', order: 6,
+    title: '开发与预览服务器',
+    desc: '注册 middleware、WebSocket、代理与静态资源服务；client 目录是浏览器端 HMR 运行时；restart.ts 处理配置变更重启。',
+    files: 'packages/core/src/\n  server/\n  client/\n  restart.ts',
+    up: '编译链路', down: '浏览器 HMR'
+  },
+  {
+    id: 'builtin', short: '内置插件', order: 7,
+    title: '开箱即用能力来源',
+    desc: '三十多个内置插件覆盖 HTML、CSS、SWC、资源、缓存、拆包、Module Federation 等功能；loader 与 rspack-plugins 目录提供底层实现。',
+    files: 'packages/core/src/\n  plugins/\n  loader/\n  rspack-plugins/',
+    up: '插件系统', down: 'Rspack 配置'
+  }
+]
+
+createApp({
+  setup() {
+    const current = ref('entry')
+    const active = computed(() => modules.find(m => m.id === current.value) || modules[0])
+    return { modules, current, active }
+  }
+}).mount('#app')
+</script>
+</body>
+</html>

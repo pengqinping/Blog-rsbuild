@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="用户写的配置只是起点。Rsbuild 会加载默认值、注入环境变量、执行插件 hook、按环境拆分并归一化，最后才交给 Rspack。本文沿源码走完这条链路。">
+<title>02 · 配置系统：从文件到归一化配置 · Rsbuild 深入指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">RB</span><span>Rsbuild 深入指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../guide/index.html">入门实战</a><a href="../source/index.html">源码解析</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../source/index.html">源码解析</a> / 02 · 配置系统：从文件到归一化配置</div>
+  <div class="article-head">
+    <span class="badge dark">源码</span>
+    <h1>02 · 配置系统：从文件到归一化配置</h1>
+    <p class="digest">用户写的配置只是起点。Rsbuild 会加载默认值、注入环境变量、执行插件 hook、按环境拆分并归一化，最后才交给 Rspack。本文沿源码走完这条链路。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#配置链路总览">配置链路总览</a><a href="#loadconfig-ts-加载配置文件">loadConfig.ts：加载配置文件</a><a href="#defaultconfig-ts-默认值从哪里来">defaultConfig.ts：默认值从哪里来</a><a href="#mergeconfig-ts-合并规则">mergeConfig.ts：合并规则</a><a href="#initconfigs-ts-拆分与归一化">initConfigs.ts：拆分与归一化</a><a href="#createcontext-ts-中的环境上下文">createContext.ts 中的环境上下文</a><a href="#环境变量的处理">环境变量的处理</a><a href="#配置检查-inspectconfig-ts">配置检查：inspectConfig.ts</a><a href="#常见困惑解答">常见困惑解答</a><a href="#小结">小结</a></aside>
+    <article class="markdown"><h1 id="02-配置系统-从文件到归一化配置">02 · 配置系统：从文件到归一化配置</h1>
+<h2 id="配置链路总览">配置链路总览</h2>
+<div class="code-block"><pre><code>rsbuild.config.ts
+   │  loadConfig.ts（jiti 加载 TS/ESM）
+   ▼
+userConfig
+   │  withDefaultConfig()（defaultConfig.ts）
+   ▼
+config（含默认值）
+   │  modifyRsbuildConfig（全局 hook）
+   ▼
+initConfigs.ts
+   ├─ 拆成 environments 配置
+   ├─ modifyEnvironmentConfig（每个环境）
+   └─ normalizeConfig → context.normalizedConfig
+   ▼
+generateRspackConfig()</code></pre></div>
+<h2 id="loadconfig-ts-加载配置文件">loadConfig.ts：加载配置文件</h2>
+<p>CLI 需要用 jiti 加载 TypeScript / ESM 配置，并返回：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">type LoadConfigResult = {
+  content: RsbuildConfig;
+  filePath: string;
+  dependencies: string[];
+};</code></pre></div>
+<p><code class="inline">filePath</code> 与 <code class="inline">dependencies</code> 会进入 <code class="inline">context</code>，供重启监听使用：配置文件 import 的其他文件变化时，dev server 也会重启。</p>
+<h2 id="defaultconfig-ts-默认值从哪里来">defaultConfig.ts：默认值从哪里来</h2>
+<p><code class="inline">withDefaultConfig(rootPath, userConfig)</code> 把用户配置与内置默认值合并。默认值覆盖：</p>
+<ul>
+<li><code class="inline">source.entry</code>：默认入口；</li>
+<li><code class="inline">output.distPath</code>、<code class="inline">filename</code>、<code class="inline">assetPrefix</code>；</li>
+<li><code class="inline">html.title</code>、<code class="inline">template</code>、<code class="inline">mountId</code>；</li>
+<li><code class="inline">server.port</code>、<code class="inline">host</code>；</li>
+<li><code class="inline">dev.hmr</code>；</li>
+<li><code class="inline">performance</code> 相关开关。</li>
+</ul>
+<p>读配置问题时，第一站应该是这个文件：很多你以为「自动发生」的行为，都是这里写死的默认值。</p>
+<h2 id="mergeconfig-ts-合并规则">mergeConfig.ts：合并规则</h2>
+<p>Rsbuild 使用 <code class="inline">rspack-merge</code> 做深合并。对象递归合并，数组拼接。插件可以用导出的 <code class="inline">mergeRsbuildConfig</code> 做同样的合并：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">import { mergeRsbuildConfig } from '@rsbuild/core';
+
+api.modifyRsbuildConfig((config) =&gt; {
+  return mergeRsbuildConfig(config, {
+    html: { title: '新标题' },
+  });
+});</code></pre></div>
+<p>源码里还有一个细节：<code class="inline">initPluginAPI</code> 暴露的 <code class="inline">getRsbuildConfig(type)</code> 支持三种视图：</p>
+<div class="table-wrap"><table><thead><tr><th>type</th><th>返回</th><th>时机</th></tr></thead><tbody><tr><td><code class="inline">original</code></td><td><code class="inline">context.originalConfig</code></td><td>用户原始配置，无默认值</td></tr><tr><td><code class="inline">current</code></td><td><code class="inline">context.config</code></td><td>已合并默认值，可能被插件修改</td></tr><tr><td><code class="inline">normalized</code></td><td><code class="inline">context.normalizedConfig</code></td><td>完整归一化结果，填充完默认值</td></tr></tbody></table></div>
+<p>在 <code class="inline">modifyRsbuildConfig</code> 之前调用 <code class="inline">getNormalizedConfig()</code> 会抛错：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">throw new Error('Cannot access normalized config until modifyRsbuildConfig is called.');</code></pre></div>
+<h2 id="initconfigs-ts-拆分与归一化">initConfigs.ts：拆分与归一化</h2>
+<p><code class="inline">createRsbuild.ts</code> 中的 <code class="inline">initConfigs</code> 包装了 <code class="inline">baseInitConfigs</code>：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const initConfigs = async (options?: InitConfigsOptions) =&gt; {
+  if (context.action &amp;&amp; options?.action &amp;&amp; context.action !== options.action) {
+    throw new Error('initConfigs() can only be called with the same action type.');
+  }
+  if (options?.action) context.action = options.action;
+
+  const { rspackConfigs } = await baseInitConfigs({
+    context, pluginManager, rsbuildOptions: resolvedOptions,
+  });
+  return rspackConfigs;
+};</code></pre></div>
+<p><code class="inline">baseInitConfigs</code> 内部做三件关键事：</p>
+<ol>
+<li>调用 hook 修改基础配置；</li>
+<li>为每个 <code class="inline">environment</code> 生成一份配置，并触发 <code class="inline">modifyEnvironmentConfig</code>；</li>
+<li>归一化配置，写入 <code class="inline">context.normalizedConfig</code>，并更新 <code class="inline">context.environments</code> / <code class="inline">environmentList</code>。</li>
+</ol>
+<h2 id="createcontext-ts-中的环境上下文">createContext.ts 中的环境上下文</h2>
+<p><code class="inline">updateEnvironmentContext</code> 为每个环境生成只读上下文：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const environmentContext = {
+  index,
+  name,
+  distPath: getAbsoluteDistPath(context.rootPath, config),
+  entry,
+  browserslist,
+  htmlPaths,
+  tsconfigPath,
+  config,
+  webSocketToken,
+};</code></pre></div>
+<p>其中几个字段的计算值得注意：</p>
+<ul>
+<li><code class="inline">browserslist</code>：优先读项目中的 browserslist 配置，<code class="inline">target</code> 为 <code class="inline">web</code>/<code class="inline">web-worker</code> 时生效；否则用 <code class="inline">DEFAULT_BROWSERSLIST[target]</code>；</li>
+<li><code class="inline">htmlPaths</code>：只有 <code class="inline">target === 'web'</code> 且 <code class="inline">htmlPlugin !== false</code> 时才生成，遍历 entry 计算 HTML 输出路径；</li>
+<li><code class="inline">webSocketToken</code>：仅 dev 模式生成，值为 rootPath + 环境名的哈希，用于 HMR 连接隔离。</li>
+</ul>
+<p><code class="inline">updateContextByNormalizedConfig</code> 还会取所有环境 <code class="inline">distPath</code> 的公共父目录，作为 <code class="inline">context.distPath</code>。</p>
+<h2 id="环境变量的处理">环境变量的处理</h2>
+<p><code class="inline">applyEnvsToConfig</code> 已在上一篇讲过，这里补一个细节：<code class="inline">loadEnv</code> 返回 <code class="inline">publicVars</code> 与 <code class="inline">filePaths</code>。公开变量进入 <code class="inline">source.define</code>，文件进入重启监听和构建缓存依赖。</p>
+<h2 id="配置检查-inspectconfig-ts">配置检查：inspectConfig.ts</h2>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const { rsbuildConfig, environmentConfigs, bundlerConfigs } =
+  await rsbuild.inspectConfig({ writeToDisk: true });</code></pre></div>
+<p>它内部复用 <code class="inline">baseInitConfigs</code>，因此 inspect 看到的是<strong>真实参与构建</strong>的配置，而不是你以为的配置。</p>
+<h2 id="常见困惑解答">常见困惑解答</h2>
+<p><strong>Q：为什么 <code class="inline">modifyRsbuildConfig</code> 里读不到最终配置？</strong></p>
+<p>因为此时还没做环境拆分与归一化。要读最终值，用 <code class="inline">onBeforeBuild</code> 里的 <code class="inline">api.getNormalizedConfig()</code>。</p>
+<p><strong>Q：插件改了配置但另一个环境也变了？</strong></p>
+<p>说明你用了全局 hook。环境专属修改应该使用 <code class="inline">modifyEnvironmentConfig</code>，并判断 <code class="inline">name</code>。</p>
+<p><strong>Q：<code class="inline">tools.rspack</code> 和 <code class="inline">modifyRspackConfig</code> 谁后执行？</strong></p>
+<p><code class="inline">tools.rspack</code> 后执行，所以它能覆盖前者。源码 <code class="inline">rspackConfig.ts</code> 中先调用 hook，再用 <code class="inline">reduceConfigsWithContext</code> 处理 <code class="inline">tools.rspack</code>。</p>
+<h2 id="小结">小结</h2>
+<p>配置系统的设计目标很明确：<strong>用户写简单配置，插件在受控节点修改，最终生成完整的 Rspack 配置</strong>。理解这三个阶段，绝大多数「配置没生效」问题都能定位。</p><div class="article-nav">
+    <a class="prev" href="../source/01-create-rsbuild.html">← 01 · 实例诞生：createRsbuild 与 Context</a>
+    <a class="next" href="../source/03-plugin-system.html">03 · 插件系统：hook 是怎么跑起来的 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>Rsbuild 深入指南 · 基于 @rsbuild/core 2.x</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

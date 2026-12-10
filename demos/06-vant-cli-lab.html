@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Demo · Vant CLI 构建实验台</title>
+<link rel="stylesheet" href="assets/demo.css">
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+</head>
+<body>
+<div id="app" class="demo-wrap" v-cloak>
+  <div class="demo-head">
+    <span class="demo-tag">源码 · Demo 06</span>
+    <h1>Vant CLI 实验台：虚拟模块与配置合并</h1>
+    <p class="demo-desc">切换文档/示例/预处理器，看 Vant CLI 生成的虚拟模块和合并后的 Rsbuild 配置。</p>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <span class="label">文档文件</span>
+      <select v-model="doc">
+        <option value="Button/README.md">src/button/README.md</option>
+        <option value="Cell/README.md">src/cell/README.md</option>
+        <option value="home.md">docs/home.md</option>
+      </select>
+      <span class="label">示例文件</span>
+      <select v-model="demo">
+        <option value="Button">button/demo/index.vue</option>
+        <option value="Cell">cell/demo/index.vue</option>
+      </select>
+      <select v-model="lang">
+        <option value="less">less</option>
+        <option value="scss">sass</option>
+      </select>
+      <label><input type="checkbox" v-model="userConfig" /> 加载用户 rsbuild.config</label>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="spread" style="margin-bottom:10px">
+      <span class="badge green">① 虚拟模块 site-desktop-shared</span>
+      <span class="label">内存中生成，不落磁盘</span>
+    </div>
+    <pre class="value-box" style="white-space:pre-wrap;margin:0">{{ desktopModule }}</pre>
+  </div>
+
+  <div class="panel">
+    <div class="spread" style="margin-bottom:10px">
+      <span class="badge green">② 虚拟模块 site-mobile-shared</span>
+      <span class="label">手机端 demo 映射</span>
+    </div>
+    <pre class="value-box" style="white-space:pre-wrap;margin:0">{{ mobileModule }}</pre>
+  </div>
+
+  <div class="panel">
+    <div class="spread" style="margin-bottom:10px">
+      <span class="badge green">③ 合并后的 Rsbuild 配置（关键片段）</span>
+      <span class="label">mergeRsbuildConfig(内置, 用户)</span>
+    </div>
+    <pre class="value-box" style="white-space:pre-wrap;margin:0">{{ mergedConfig }}</pre>
+  </div>
+
+  <div class="panel">
+    <h2 style="margin-top:0">这背后发生了什么</h2>
+    <div class="tip">
+      Vant CLI 用 <b>createRsbuild()</b> 编程式创建实例；用 <b>tools.bundlerChain</b> 注册 md-loader，
+      把 README.md 变成 Vue 组件；用 <b>tools.rspack</b> 注入虚拟模块，让路由代码能直接 import 动态生成的
+      documents / demos / config。用户配置通过 <b>loadConfig + mergeRsbuildConfig</b> 深合并进来。
+    </div>
+    <div style="margin-top:12px">
+      <span class="flow-step">约定目录</span><span class="flow-arrow">→</span>
+      <span class="flow-step">虚拟模块</span><span class="flow-arrow">→</span>
+      <span class="flow-step">动态路由</span><span class="flow-arrow">→</span>
+      <span class="flow-step">文档站</span>
+    </div>
+  </div>
+</div>
+
+<script>
+const { createApp, ref, computed } = Vue
+
+createApp({
+  setup() {
+    const doc = ref('Button/README.md')
+    const demo = ref('Button')
+    const lang = ref('less')
+    const userConfig = ref(false)
+
+    const docName = computed(() => {
+      if (doc.value === 'home.md') return 'Home'
+      if (doc.value === 'Button/README.md') return 'Button'
+      return 'Cell'
+    })
+
+    const docPath = computed(() => {
+      if (doc.value === 'home.md') return '/project/docs/home.md'
+      if (doc.value === 'Button/README.md') return '/project/src/button/README.md'
+      return '/project/src/cell/README.md'
+    })
+
+    const desktopModule = computed(() => [
+      "// 由 genSiteDesktopShared() 生成",
+      `const ${docName.value} = () => import('${docPath.value}');`,
+      '',
+      'export const config = { site: { title: "Vant", nav: [...] } };',
+      `export const documents = { ${docName.value} };`,
+      "export const packageVersion = '4.9.0';"
+    ].join('\n'))
+
+    const mobileModule = computed(() => [
+      "// 由 genSiteMobileShared() 生成",
+      `import 'package-style.${lang.value}';`,
+      `const ${demo.value} = () => import('/project/src/${demo.value.toLowerCase()}/demo/index.vue');`,
+      '',
+      `export const demos = { ${demo.value} };`,
+      'export const config = { site: { nav: /* 按 demo 过滤 */ } };'
+    ].join('\n'))
+
+    const mergedConfig = computed(() => {
+      const lines = [
+        'plugins: [',
+        '  pluginBabel({ include: /\\.(jsx|tsx)$/ }),',
+        '  pluginVue(), pluginVueJsx(),',
+        '  pluginSass(), pluginLess()',
+        '],',
+        'source.entry: { index: desktop/main.js, mobile: mobile/main.js }',
+        'html.template: ({ entryName }) => `${entryName}.html`',
+        'tools.bundlerChain: rule("md") -> md-loader.cjs',
+        'tools.rspack.plugins: RspackVirtualModulePlugin',
+        `  virtual: site-desktop-shared / site-mobile-shared / package-style.${lang.value}`,
+        'output: { assetPrefix: "/", sourceMap: false, cleanDistPath: true }'
+      ]
+      if (userConfig.value) {
+        lines.push('', '// 用户 rsbuild.config.mjs 合并进来：')
+        lines.push('plugins: [..., myPlugin()]')
+        lines.push('dev.port: 3001')
+        lines.push('html.title: "Custom"')
+      } else {
+        lines.push('', '// 未加载用户配置，仅使用内置配置')
+      }
+      return lines.join('\n')
+    })
+
+    return { doc, demo, lang, userConfig, desktopModule, mobileModule, mergedConfig }
+  }
+}).mount('#app')
+</script>
+</body>
+</html>

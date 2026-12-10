@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="从零创建 Rsbuild 项目，写第一份 rsbuild.config.ts，理解 npm scripts 背后的命令，并知道产物在哪里、怎么预览。">
+<title>02 · 快速上手：五分钟跑通第一个项目 · Rsbuild 深入指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">RB</span><span>Rsbuild 深入指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../guide/index.html">入门实战</a><a href="../source/index.html">源码解析</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../guide/index.html">入门实战</a> / 02 · 快速上手：五分钟跑通第一个项目</div>
+  <div class="article-head">
+    <span class="badge green">基础</span>
+    <h1>02 · 快速上手：五分钟跑通第一个项目</h1>
+    <p class="digest">从零创建 Rsbuild 项目，写第一份 rsbuild.config.ts，理解 npm scripts 背后的命令，并知道产物在哪里、怎么预览。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#环境要求">环境要求</a><a href="#创建项目">创建项目</a><a href="#目录结构">目录结构</a><a href="#package-json-的脚本">package.json 的脚本</a><a href="#第一份配置文件">第一份配置文件</a><a href="#跑起来">跑起来</a><a href="#构建与预览">构建与预览</a><a href="#不写配置文件可以吗">不写配置文件可以吗</a><a href="#常见第一步踩坑">常见第一步踩坑</a><a href="#下一步">下一步</a></aside>
+    <article class="markdown"><h1 id="02-快速上手-五分钟跑通第一个项目">02 · 快速上手：五分钟跑通第一个项目</h1>
+<h2 id="环境要求">环境要求</h2>
+<p>先确认 Node.js 版本：</p>
+<div class="code-block"><div class="code-lang">bash</div><pre><code class="language-bash">node -v
+# 需要 ^20.19.0 或 &gt;= 22.12.0</code></pre></div>
+<h2 id="创建项目">创建项目</h2>
+<p>官方脚手架会让你选框架（Vanilla / React / Vue / Svelte 等）和包管理器：</p>
+<div class="code-block"><div class="code-lang">bash</div><pre><code class="language-bash">npm create rsbuild@latest
+# 或
+pnpm create rsbuild@latest</code></pre></div>
+<p>按提示完成后进入目录安装依赖：</p>
+<div class="code-block"><div class="code-lang">bash</div><pre><code class="language-bash">cd my-rsbuild-app
+pnpm install</code></pre></div>
+<h2 id="目录结构">目录结构</h2>
+<p>一个最小化项目长这样：</p>
+<div class="code-block"><pre><code>my-rsbuild-app/
+├── package.json
+├── rsbuild.config.ts
+├── src/
+│   ├── index.ts        # 默认入口
+│   └── index.css
+└── tsconfig.json       # TS 项目可选</code></pre></div>
+<p>注意：Rsbuild <strong>不强制</strong> <code class="inline">src/index.ts</code> 这个路径，入口由 <code class="inline">source.entry</code> 决定，默认值可以在源码的 <code class="inline">defaultConfig.ts</code> 中找到。</p>
+<h2 id="package-json-的脚本">package.json 的脚本</h2>
+<p>脚手架生成的核心是三条命令：</p>
+<div class="code-block"><div class="code-lang">json</div><pre><code class="language-json">{
+  "scripts": {
+    "dev": "rsbuild dev",
+    "build": "rsbuild build",
+    "preview": "rsbuild preview"
+  },
+  "devDependencies": {
+    "@rsbuild/core": "^2.3.10"
+  }
+}</code></pre></div>
+<div class="table-wrap"><table><thead><tr><th>命令</th><th>作用</th><th>典型端口</th></tr></thead><tbody><tr><td><code class="inline">rsbuild dev</code></td><td>启动 dev server，带 HMR</td><td>3000</td></tr><tr><td><code class="inline">rsbuild build</code></td><td>生产构建，写入 <code class="inline">dist/</code></td><td>-</td></tr><tr><td><code class="inline">rsbuild preview</code></td><td>本地预览 <code class="inline">dist/</code> 产物</td><td>3000</td></tr></tbody></table></div>
+<h2 id="第一份配置文件">第一份配置文件</h2>
+<p><code class="inline">rsbuild.config.ts</code>：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">import { defineConfig } from '@rsbuild/core';
+
+export default defineConfig({
+  html: {
+    title: '我的第一个 Rsbuild 应用',
+  },
+  source: {
+    entry: {
+      main: './src/index.ts',
+    },
+  },
+});</code></pre></div>
+<p><code class="inline">defineConfig</code> 只做类型推导，运行时返回原对象。配置文件还支持 <code class="inline">.js</code>、<code class="inline">.mjs</code>、<code class="inline">.cjs</code> 和函数形式：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export default defineConfig(({ env, mode }) =&gt; ({
+  html: { title: env === 'production' ? '正式版' : '开发版' },
+  source: { define: { __MODE__: JSON.stringify(mode) } },
+}));</code></pre></div>
+<h2 id="跑起来">跑起来</h2>
+<div class="code-block"><div class="code-lang">bash</div><pre><code class="language-bash">pnpm dev</code></pre></div>
+<p>你会看到类似输出：</p>
+<div class="code-block"><pre><code>  ➜  Local:   http://localhost:3000/
+  ➜  Network: http://192.168.1.8:3000/</code></pre></div>
+<p>改一下 <code class="inline">src/index.ts</code> 或 CSS，浏览器会自动热更新——这背后是 dev server 与 HMR client 的配合，源码篇会展开。</p>
+<h2 id="构建与预览">构建与预览</h2>
+<div class="code-block"><div class="code-lang">bash</div><pre><code class="language-bash">pnpm build</code></pre></div>
+<p>产物默认写入 <code class="inline">dist/</code>：</p>
+<div class="code-block"><pre><code>dist/
+├── index.html
+└── static/js/
+    └── index.[hash].js</code></pre></div>
+<p>再执行 <code class="inline">pnpm preview</code>，Rsbuild 会用本地静态服务器托管 <code class="inline">dist/</code>，验证产物是否可用。</p>
+<h2 id="不写配置文件可以吗">不写配置文件可以吗</h2>
+<p>可以。如果根目录没有 <code class="inline">rsbuild.config.*</code>，Rsbuild 会用默认配置启动，入口默认是 <code class="inline">src/index.ts</code>，HTML 模板是内置模板。对于快速验证非常方便：</p>
+<div class="code-block"><div class="code-lang">bash</div><pre><code class="language-bash">npx rsbuild dev</code></pre></div>
+<h2 id="常见第一步踩坑">常见第一步踩坑</h2>
+<div class="table-wrap"><table><thead><tr><th>现象</th><th>原因</th><th>处理</th></tr></thead><tbody><tr><td><code class="inline">Cannot find module '@rsbuild/core'</code></td><td>未安装依赖</td><td><code class="inline">pnpm install</code></td></tr><tr><td>Node 版本报错</td><td>Node &lt; 20.19</td><td>升级 Node</td></tr><tr><td>页面 404</td><td>入口路径不对</td><td>检查 <code class="inline">source.entry</code></td></tr><tr><td>改文件没反应</td><td>HMR 被关闭或文件不在监听范围</td><td>检查 <code class="inline">dev.hmr</code> / <code class="inline">source.include</code></td></tr><tr><td>构建后样式丢失</td><td>样式未从入口 import</td><td>在入口 <code class="inline">import './index.css'</code></td></tr></tbody></table></div>
+<h2 id="下一步">下一步</h2>
+<p>现在项目已经能跑了。下一篇我们系统梳理配置项：哪些配置最常用、它们如何合并、改一个配置会影响构建链路的哪一步。</p><div class="article-nav">
+    <a class="prev" href="../guide/01-what-is-rsbuild.html">← 01 · 认识 Rsbuild：它到底解决了什么问题</a>
+    <a class="next" href="../guide/03-configuration.html">03 · 核心配置详解与配置实验台 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>Rsbuild 深入指南 · 基于 @rsbuild/core 2.x</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>
