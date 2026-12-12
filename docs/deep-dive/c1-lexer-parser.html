@@ -71,7 +71,7 @@ switch (word.length) {
   case 2: if (word === "if") return T_IF; if (word === "in") return T_IN; break;
   case 3: if (word === "var") return T_VAR; ...
 }</code></pre></div>
-<p>更进一步是<strong>完美哈希</strong>：把所有关键字映射到一个整数区间，算一次 hash 就能判断，不用建表、不用比较字符串。Oxc 的 lexer 与 esbuild 的 <code class="inline">js_lexer.go</code> 都走这个路子——关键字判断在每次编译里要执行几十万次，省下的每一次比较都值钱。</p>
+<p>更进一步是<strong>完美哈希</strong>：把所有关键字映射到一个整数区间，算一次 hash 就能判断，不用建表、不用比较字符串。Oxc 的 token kind 就是整数枚举，关键字判定走查表与首字符分支——关键字判断在每次编译里要执行几十万次，省下的每一次比较都值钱。</p>
 <h3 id="2-3-正则还是除号-lexer-必须偷看-parser-的状态">2.3 正则还是除号：lexer 必须偷看 parser 的状态</h3>
 <p>这是 JS 词法的经典陷阱：</p>
 <div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">a / b / c      // 除法

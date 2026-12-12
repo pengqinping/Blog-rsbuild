@@ -24,7 +24,7 @@
     <p class="digest">树建好之后，transform、lint、minify、tree shaking 全都绕着「遍历」转。看起来只是一个递归，实际要回答四个问题：递归会不会爆栈、什么时候处理子树、改树之后游标还准不准、新插入的节点要不要再访问。Babel、ESLint、Oxc 对这些问题的答案不同，性能差出一个数量级，设计差异也就藏在这些细节里。</p>
   </div>
   <div class="article-layout">
-    <aside class="toc"><div class="toc-title">目录</div><a href="#一-三种遍历实现">一、三种遍历实现</a><a href="#1-1-递归-最直观-也最容易爆栈">1.1 递归：最直观，也最容易爆栈</a><a href="#1-2-显式栈-把递归改成状态机">1.2 显式栈：把递归改成状态机</a><a href="#1-3-索引化遍历-oxc-的选择">1.3 索引化遍历：Oxc 的选择</a><a href="#1-4-三种实现对比">1.4 三种实现对比</a><a href="#二-visitor-协议-enter-与-exit">二、visitor 协议：enter 与 exit</a><a href="#2-1-多个插件如何合并">2.1 多个插件如何合并</a><a href="#2-2-遍历顺序">2.2 遍历顺序</a><a href="#三-path-为什么光有-node-不够">三、path：为什么光有 node 不够</a><a href="#3-1-path-的缓存会失效">3.1 path 的缓存会失效</a><a href="#四-改写时的四个坑">四、改写时的四个坑</a><a href="#4-1-新插入的节点要不要再访问">4.1 新插入的节点要不要再访问</a><a href="#4-2-节点复用会造出-dag">4.2 节点复用会造出 DAG</a><a href="#4-3-遍历中修改数组">4.3 遍历中修改数组</a><a href="#4-4-arena-下的删除">4.4 arena 下的删除</a><a href="#五-一个可运行的迭代遍历">五、一个可运行的迭代遍历</a><a href="#六-分派的成本">六、分派的成本</a><a href="#七-不动点-改到不再变化为止">七、不动点：改到不再变化为止</a><a href="#八-把结论收成一张表">八、把结论收成一张表</a></aside>
+    <aside class="toc"><div class="toc-title">目录</div><a href="#一-三种遍历实现">一、三种遍历实现</a><a href="#1-1-递归-最直观-也最容易爆栈">1.1 递归：最直观，也最容易爆栈</a><a href="#1-2-显式栈-把递归改成状态机">1.2 显式栈：把递归改成状态机</a><a href="#1-3-索引化-oxc-的选择">1.3 索引化：Oxc 的选择</a><a href="#1-4-三种实现对比">1.4 三种实现对比</a><a href="#二-visitor-协议-enter-与-exit">二、visitor 协议：enter 与 exit</a><a href="#2-1-多个插件如何合并">2.1 多个插件如何合并</a><a href="#2-2-遍历顺序">2.2 遍历顺序</a><a href="#三-path-为什么光有-node-不够">三、path：为什么光有 node 不够</a><a href="#3-1-path-的缓存会失效">3.1 path 的缓存会失效</a><a href="#四-改写时的四个坑">四、改写时的四个坑</a><a href="#4-1-新插入的节点要不要再访问">4.1 新插入的节点要不要再访问</a><a href="#4-2-节点复用会造出-dag">4.2 节点复用会造出 DAG</a><a href="#4-3-遍历中修改数组">4.3 遍历中修改数组</a><a href="#4-4-arena-下的删除">4.4 arena 下的删除</a><a href="#五-一个可运行的迭代遍历">五、一个可运行的迭代遍历</a><a href="#六-分派的成本">六、分派的成本</a><a href="#七-不动点-改到不再变化为止">七、不动点：改到不再变化为止</a><a href="#八-把结论收成一张表">八、把结论收成一张表</a></aside>
     <article class="markdown"><h1 id="c2-ast-遍历与变换算法-visitor-path-与树的改写">C2 · AST 遍历与变换算法：visitor、path 与树的改写</h1>
 <p>C1 的终点是一棵树。这一篇从树开始：<strong>怎么走完它，以及怎么在走的过程中安全地改它</strong>。</p>
 <p>先给一个直觉：如果你用的构建工具支持插件改代码，那它 80% 的工作量就在这个循环里。Babel 插件、ESLint 规则、PostCSS 插件、webpack loader，本质都是「注册一些访问者，等遍历来调用」。</p>
@@ -40,7 +40,7 @@
 }</code></pre></div>
 <p>问题在于<strong>递归深度等于树的深度</strong>，而 JS 的表达式树可以很深：</p>
 <div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">a + a + a + ... // 一万个加法，左结合 → 一万层左深树</code></pre></div>
-<p><code class="inline">1+1+1+...</code> 这种由构建产物拼出来的长表达式在真实项目里并不罕见，Node 默认栈在几千层就到顶了。Babel 因此有 <code class="inline">maxDepth</code> 保护，超出就抛错或切换策略。</p>
+<p><code class="inline">1+1+1+...</code> 这种由构建产物拼出来的长表达式在真实项目里并不罕见，Node 默认栈在几千层就到顶了。所以成熟实现要么加深度保护并给出明确报错，要么干脆改用显式栈。</p>
 <h3 id="1-2-显式栈-把递归改成状态机">1.2 显式栈：把递归改成状态机</h3>
 <p>用一个栈保存「节点 + 当前处理到第几个子节点 + 处于 enter 还是 exit」，就能避免爆栈：</p>
 <div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">type Frame = { node: any; keys: string[]; i: number; entered: boolean };
@@ -84,18 +84,19 @@ function traverse(root, visitors) {
   }
 }</code></pre></div>
 <p>这就是「逆序压栈」技巧：栈是后进先出，所以要让子节点先处理、exit 最后处理，就得<strong>倒着压</strong>。一百行以内能写完，且深度只受内存限制。</p>
-<h3 id="1-3-索引化遍历-oxc-的选择">1.3 索引化遍历：Oxc 的选择</h3>
-<p>Oxc 的 AST 存在 arena 里，外加一张 <code class="inline">AstNodes</code> 表记录每个节点的 parent 与子节点索引。遍历可以完全不递归：</p>
-<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">// 简化示意：按节点 ID 顺序推进，配合 parent 指针回退
-let mut current = program_id;
-loop {
-  visit(current);
-  current = match next_node_id(current) {
-    Some(next) =&gt; next,
-    None =&gt; break,
-  };
-}</code></pre></div>
-<p>好处是：内存连续、无函数调用开销、可以并行分段（Rolldown 的 scan 就是这么做的）。坏处是：<strong>你必须先有一张完整的节点表</strong>，也就是 parser 要把所有节点登记进去，不能像 Babel 那样随手造一个游离对象。</p>
+<h3 id="1-3-索引化-oxc-的选择">1.3 索引化：Oxc 的选择</h3>
+<p>Oxc 的节点分配在 arena 里，同时维护一张节点表（<code class="inline">AstNodes</code>）记录每个节点的 parent。遍历仍然是深度优先，但<strong>「何时退出当前节点」不再依赖递归函数的返回</strong>，而是比较当前节点与目标的 parent 关系：</p>
+<div class="code-block"><pre><code>示意（不是真实 API）
+current = program
+loop:
+  enter(current)
+  if 有未访问子节点: current = 第一个子节点; continue
+  exit(current)
+  while current != root 且 current 是最后一个子节点:
+    current = parent(current); exit(current)
+  current = 下一个兄弟节点</code></pre></div>
+<p>这样做的好处是控制流被展平：没有函数调用栈，内存访问更连续，也更容易把「按子树分段」的工作分给多个线程。Rolldown 的 scan 阶段就是把模块切成片段并行处理的。</p>
+<p>坏处同样明显：<strong>你必须先有一张完整的节点表</strong>，也就是 parser 要把所有节点登记进去，不能像 Babel 那样随手造一个游离对象；改结构（插入、删除）之后表也要跟着重建。</p>
 <h3 id="1-4-三种实现对比">1.4 三种实现对比</h3>
 <div class="table-wrap"><table><thead><tr><th>实现</th><th>代表</th><th>深度风险</th><th>内存局部性</th><th>改写友好度</th></tr></thead><tbody><tr><td>递归</td><td>Babel、ESLint</td><td>有（几千层）</td><td>差（对象分散）</td><td>高（path 直接可用）</td></tr><tr><td>显式栈</td><td>多数手写工具</td><td>无</td><td>中</td><td>中（要手动维护游标）</td></tr><tr><td>索引化</td><td>Oxc、Rolldown</td><td>无</td><td>好</td><td>低（改结构要重建表）</td></tr></tbody></table></div>
 <h2 id="二-visitor-协议-enter-与-exit">二、visitor 协议：enter 与 exit</h2>

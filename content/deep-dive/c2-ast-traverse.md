@@ -38,7 +38,7 @@ function visit(node, visitors) {
 a + a + a + ... // 一万个加法，左结合 → 一万层左深树
 ```
 
-`1+1+1+...` 这种由构建产物拼出来的长表达式在真实项目里并不罕见，Node 默认栈在几千层就到顶了。Babel 因此有 `maxDepth` 保护，超出就抛错或切换策略。
+`1+1+1+...` 这种由构建产物拼出来的长表达式在真实项目里并不罕见，Node 默认栈在几千层就到顶了。所以成熟实现要么加深度保护并给出明确报错，要么干脆改用显式栈。
 
 ### 1.2 显式栈：把递归改成状态机
 
@@ -93,23 +93,25 @@ function traverse(root, visitors) {
 
 这就是「逆序压栈」技巧：栈是后进先出，所以要让子节点先处理、exit 最后处理，就得**倒着压**。一百行以内能写完，且深度只受内存限制。
 
-### 1.3 索引化遍历：Oxc 的选择
+### 1.3 索引化：Oxc 的选择
 
-Oxc 的 AST 存在 arena 里，外加一张 `AstNodes` 表记录每个节点的 parent 与子节点索引。遍历可以完全不递归：
+Oxc 的节点分配在 arena 里，同时维护一张节点表（`AstNodes`）记录每个节点的 parent。遍历仍然是深度优先，但**「何时退出当前节点」不再依赖递归函数的返回**，而是比较当前节点与目标的 parent 关系：
 
-```rust
-// 简化示意：按节点 ID 顺序推进，配合 parent 指针回退
-let mut current = program_id;
-loop {
-  visit(current);
-  current = match next_node_id(current) {
-    Some(next) => next,
-    None => break,
-  };
-}
+```text
+示意（不是真实 API）
+current = program
+loop:
+  enter(current)
+  if 有未访问子节点: current = 第一个子节点; continue
+  exit(current)
+  while current != root 且 current 是最后一个子节点:
+    current = parent(current); exit(current)
+  current = 下一个兄弟节点
 ```
 
-好处是：内存连续、无函数调用开销、可以并行分段（Rolldown 的 scan 就是这么做的）。坏处是：**你必须先有一张完整的节点表**，也就是 parser 要把所有节点登记进去，不能像 Babel 那样随手造一个游离对象。
+这样做的好处是控制流被展平：没有函数调用栈，内存访问更连续，也更容易把「按子树分段」的工作分给多个线程。Rolldown 的 scan 阶段就是把模块切成片段并行处理的。
+
+坏处同样明显：**你必须先有一张完整的节点表**，也就是 parser 要把所有节点登记进去，不能像 Babel 那样随手造一个游离对象；改结构（插入、删除）之后表也要跟着重建。
 
 ### 1.4 三种实现对比
 
