@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Demo · 迷你编译器实验室</title>
+<link rel="stylesheet" href="assets/demo.css">
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+<style>
+  .editor {
+    width: 100%; box-sizing: border-box; min-height: 170px; resize: vertical;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px; line-height: 1.55; padding: 12px;
+    border: 1px solid #e3e6ea; border-radius: 8px; background: #fbfcfd; color: #1f2328;
+  }
+  .editor:focus { outline: 2px solid #cfe0ff; border-color: #7aa7ff; }
+  .stat-row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+  .stat {
+    flex: 1 1 120px; background: #f7f8fa; border-radius: 8px; padding: 10px 12px;
+  }
+  .stat b { display: block; font-size: 20px; line-height: 1.4; }
+  .stat span { color: #666; font-size: 12px; }
+  .tok-line { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; max-height: 190px; overflow: auto; }
+  .tok {
+    font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px;
+    padding: 2px 7px; border-radius: 5px; border: 1px solid transparent;
+    background: #f1f3f5; color: #333; white-space: pre;
+  }
+  .tok.kw { background: #f3edff; color: #6b3fa0; border-color: #e3d7fa; }
+  .tok.ident { background: #eaf2ff; color: #1c5bb8; border-color: #d3e4ff; }
+  .tok.num { background: #e9f7ef; color: #1f7a43; border-color: #d2ecdc; }
+  .tok.str { background: #fff2e3; color: #a45d12; border-color: #f8e1c7; }
+  .tok.punc { background: #f4f5f7; color: #555; }
+  .legend { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 8px; color: #666; font-size: 12px; }
+  .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; }
+  .ast-box {
+    margin-top: 10px; background: #fbfcfd; border: 1px solid #eceff3; border-radius: 8px;
+    padding: 8px 10px; max-height: 320px; overflow: auto;
+    font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.75;
+  }
+  .ast-line { white-space: pre; }
+  .ast-key { color: #8a6d3b; }
+  .ast-type { color: #1c5bb8; font-weight: 600; }
+  .ast-prop { color: #1f7a43; }
+  .ast-idx { color: #999; }
+  .tbl { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
+  .tbl th, .tbl td { text-align: left; padding: 7px 9px; border-bottom: 1px solid #eef0f2; vertical-align: top; }
+  .tbl th { color: #666; font-weight: 600; background: #fafbfc; }
+  .tbl code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
+  .pill {
+    display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11px;
+    background: #eef1f4; color: #555; margin-right: 4px;
+  }
+  .pill.block { background: #eaf2ff; color: #1c5bb8; }
+  .pill.function { background: #f3edff; color: #6b3fa0; }
+  .pill.global { background: #eef7f0; color: #1f7a43; }
+  .out {
+    margin-top: 10px; background: #1f2328; color: #e6edf3; border-radius: 8px;
+    padding: 12px; overflow: auto; font-family: ui-monospace, Menlo, Consolas, monospace;
+    font-size: 12.5px; line-height: 1.7; white-space: pre-wrap; word-break: break-all;
+  }
+  .err { margin-top: 10px; background: #fff1f0; border: 1px solid #ffd6d1; color: #a4262c; border-radius: 8px; padding: 10px 12px; font-size: 13px; }
+  .changes { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 8px; font-size: 12.5px; }
+  .change { background: #f7f8fa; border-radius: 6px; padding: 4px 8px; }
+  .change code { color: #1c5bb8; }
+  .change .arrow { color: #999; margin: 0 4px; }
+</style>
+</head>
+<body>
+<div id="app" class="demo-wrap" v-cloak>
+  <div class="demo-head">
+    <span class="demo-tag">工具深挖 · Demo 17</span>
+    <h1>迷你编译器实验室</h1>
+    <p class="demo-desc">
+      一份代码进来，走完 C1–C5 的全部环节：分词 → 语法树 → 作用域与引用 → 常量折叠与死代码消除 → 符号混淆 → 打印。
+      支持 JS 的一个子集（var/let/const、function、return、if/else、表达式），是教学模拟，不是完整解析器。
+    </p>
+  </div>
+
+  <div class="panel">
+    <div class="spread">
+      <span class="label">输入</span>
+      <div class="row">
+        <button v-for="(p, i) in presets" :key="p.name" :class="preset === i ? '' : 'ghost'" @click="usePreset(i)">{{ p.name }}</button>
+        <button @click="run">编译 →</button>
+      </div>
+    </div>
+    <textarea class="editor" v-model="source" spellcheck="false" @input="run"></textarea>
+    <div class="err" v-if="error">{{ error }}</div>
+    <div class="stat-row" v-if="result">
+      <div class="stat"><b>{{ result.stats.sourceBytes }}</b><span>原始字节</span></div>
+      <div class="stat"><b>{{ result.stats.minBytes }}</b><span>产物字节</span></div>
+      <div class="stat"><b>{{ saved }}%</b><span>体积减少</span></div>
+      <div class="stat"><b>{{ result.stats.tokenCount }}</b><span>token 数</span></div>
+      <div class="stat"><b>{{ result.stats.nodeCount }}</b><span>AST 节点</span></div>
+    </div>
+    <div class="tip" v-if="result">体积只统计「去空白 + 折叠 + 删死代码 + 改名」的教学收益；真实压缩器还要加上属性混淆、多轮收敛与 gzip 评估。</div>
+  </div>
+
+  <div class="panel" v-if="result">
+    <div class="spread">
+      <span class="label">一、词法：token 流（C1）</span>
+      <span class="badge green">{{ result.tokens.length }} 个</span>
+    </div>
+    <div class="tok-line">
+      <span v-for="(t, i) in result.tokens" :key="i" class="tok" :class="t.kind">{{ t.raw }}</span>
+    </div>
+    <div class="legend">
+      <span><i style="background:#6b3fa0"></i>关键字</span>
+      <span><i style="background:#1c5bb8"></i>标识符</span>
+      <span><i style="background:#1f7a43"></i>数字</span>
+      <span><i style="background:#a45d12"></i>字符串</span>
+      <span><i style="background:#777"></i>标点</span>
+    </div>
+  </div>
+
+  <div class="panel" v-if="result">
+    <div class="spread">
+      <span class="label">二、语法：AST（C1 + C2）</span>
+      <span class="badge blue">enter 向下，exit 向上</span>
+    </div>
+    <div class="ast-box">
+      <div class="ast-line" v-for="(l, i) in astLines" :key="i" :style="{ paddingLeft: l.depth * 16 + 'px' }">
+        <span class="ast-idx" v-if="l.key">{{ l.key }}: </span>
+        <span :class="l.prop ? 'ast-prop' : 'ast-type'">{{ l.label }}</span>
+      </div>
+    </div>
+    <div class="tip">树是右深结构：长表达式会把它压得很深。真实工具因此改用显式栈或索引化遍历，避免递归爆栈。</div>
+  </div>
+
+  <div class="panel" v-if="result">
+    <div class="spread">
+      <span class="label">三、语义：作用域与引用（C3）</span>
+      <span class="badge purple">{{ result.scopes.length }} 个作用域</span>
+    </div>
+    <table class="tbl">
+      <thead>
+        <tr><th>作用域</th><th>类型</th><th>声明（原名 → 新名）</th><th>引用</th></tr>
+      </thead>
+      <tbody>
+        <tr v-for="s in result.scopes" :key="s.id">
+          <td><code>#{{ s.id }}</code></td>
+          <td><span class="pill" :class="s.kind">{{ s.kind }}</span></td>
+          <td>
+            <template v-if="!s.binds.length"><span style="color:#999">（无声明）</span></template>
+            <span v-for="b in s.binds" :key="b.name" class="change" style="margin:3px">
+              <code>{{ b.name }}</code>
+              <span class="arrow" v-if="b.newName && b.newName !== b.name">→</span>
+              <code v-if="b.newName && b.newName !== b.name" style="color:#1f7a43">{{ b.newName }}</code>
+              <span class="pill" style="margin-left:4px">{{ b.kind }}</span>
+            </span>
+          </td>
+          <td><code>{{ s.refCount }}</code></td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="hint" v-if="result.unresolved.length" style="margin-top:10px">
+      未在本文件声明的引用：{{ result.unresolved.join("、") }}（视为全局变量，不改名）
+    </div>
+    <div class="tip">两个不重叠的块作用域可以共用同一个短名 —— 这就是作用域复用，也是压缩率的来源之一。</div>
+  </div>
+
+  <div class="panel" v-if="result">
+    <div class="spread">
+      <span class="label">四、优化与生成：产物（C4 + C5）</span>
+      <span class="badge dark">minified</span>
+    </div>
+    <div class="out">{{ result.code }}</div>
+    <div class="changes" v-if="result.renamed.length">
+      <span class="change" v-for="(r, i) in result.renamed" :key="i">
+        <code>{{ r.from }}</code><span class="arrow">→</span><code>{{ r.to }}</code>
+        <span style="color:#999">（{{ r.refs }} 次引用）</span>
+      </span>
+    </div>
+    <div class="tip">
+      常数已折叠、未使用的声明已删除、局部名字已按引用次数分配短名。括号由优先级与结合性决定，不是「看着需要就加」。
+    </div>
+  </div>
+</div>
+
+<script src="assets/compiler-core.js"></script>
+<script>
+const { createApp, ref, computed } = Vue
+
+const PRESETS = [
+  {
+    name: '基础',
+    code: `const unused = 1 + 2;
+
+function calc(base, n) {
+  let total = 0;
+  const factor = 2 * 3;
+  if (n > 0) {
+    total = base * factor + n;
+  } else {
+    total = base;
+  }
+  return total;
+}
+
+const result = calc(10, 3);
+console.log(result);
+`
+  },
+  {
+    name: '括号与优先级',
+    code: `function score(a, b, c) {
+  const first = (a + b) * c;
+  const second = a - (b - c);
+  const third = -(-a) * b;
+  return first + second + third;
+}
+`
+  },
+  {
+    name: '作用域复用',
+    code: `function pick(n) {
+  if (n > 1) {
+    let alpha = n * 2;
+    return alpha;
+  } else {
+    let beta = n + 2;
+    return beta;
+  }
+}
+`
+  },
+  {
+    name: '常量折叠',
+    code: `function message() {
+  const prefix = "hello" + " " + "world";
+  const total = 2 * 3 + 4;
+  return prefix + total;
+}
+`
+  },
+]
+
+createApp({
+  setup() {
+    const source = ref(PRESETS[0].code)
+    const preset = ref(0)
+    const result = ref(null)
+    const error = ref('')
+
+    function run() {
+      error.value = ''
+      try {
+        const r = MiniCompiler.compile(source.value)
+        r.scopes = r.scopes.map((s) => ({
+          id: s.id,
+          kind: s.kind,
+          binds: [...s.bindings.values()].map((b) => ({
+            name: b.name,
+            newName: b.newName,
+            kind: b.kind,
+            refs: b.refs.length,
+          })),
+          refCount: [...s.bindings.values()].reduce((n, b) => n + b.refs.length, 0),
+        }))
+        r.renamed = r.renamed.map((b) => ({
+          from: b.declNodes[0]._origName || b.origName || b.name,
+          to: b.newName,
+          refs: b.refs.length,
+        }))
+        r.unresolved = [...new Set(r.unresolved.map((n) => n.name))]
+        result.value = r
+      } catch (e) {
+        result.value = null
+        error.value = e.message || String(e)
+      }
+    }
+
+    function astLines() {
+      const out = []
+      const walk = (node, depth, key) => {
+        if (Array.isArray(node)) {
+          node.forEach((n, i) => walk(n, depth, key + '[' + i + ']'))
+          return
+        }
+        if (!node || typeof node !== 'object') return
+        out.push({ depth, key, label: node.type || 'Object', prop: false })
+        for (const k of Object.keys(node)) {
+          if (k === 'type' || k === 'line' || k === 'col' || k.startsWith('_')) continue
+          const v = node[k]
+          if (v && typeof v === 'object') walk(v, depth + 1, k)
+          else if (v !== null && v !== undefined) out.push({ depth: depth + 1, key: k, label: String(v), prop: true })
+        }
+      }
+      if (result.value) walk(result.value.ast, 0, '')
+      return out
+    }
+
+    function usePreset(i) {
+      preset.value = i
+      source.value = PRESETS[i].code
+      run()
+    }
+
+    const saved = computed(() => {
+      if (!result.value) return 0
+      const { sourceBytes, minBytes } = result.value.stats
+      if (!sourceBytes) return 0
+      return Math.round((1 - minBytes / sourceBytes) * 100)
+    })
+
+    run()
+
+    return { source, preset, presets: PRESETS, result, error, saved, astLines: computed(astLines), usePreset, run }
+  },
+}).mount('#app')
+</script>
+</body>
+</html>

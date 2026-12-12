@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="description" content="本卷按构建栈的三层角色分为三组：编译器负责把源码转换与优化（esbuild、Oxc），打包器负责模块图与产物拼装（Rollup、Rolldown、Webpack），构建工具负责把前两者封装成开箱即用的整机（Vite、Rsbuild）。每篇都包含架构设计与源码级解析：Oxc 讲透 parser / semantic / transformer / minifier，Rolldown 讲透 scan / link / generate。原有 Rsbuild 入门与源码文章归入「构建工具」组，编号 R / S 表示原入门 / 原源码系列。">
+<meta name="description" content="本卷按构建栈的三层角色分为三组：编译器负责把源码转换与优化（esbuild、Oxc，以及五篇与工具无关的通用算法），打包器负责模块图与产物拼装（Rollup、Rolldown、Webpack），构建工具负责把前两者封装成开箱即用的整机（Vite、Rsbuild）。编译器组先读 C1–C5 建立算法底座——分词与语法分析、AST 遍历与改写、作用域与符号解析、代码生成与 Source Map、压缩与混淆——再看 esbuild 的两阶段流水线与 Oxc 的 arena AST；Oxc 讲透 parser / semantic / transformer / minifier，Rolldown 讲透 scan / link / generate。原有 Rsbuild 入门与源码文章归入「构建工具」组，编号 R / S 表示原入门 / 原源码系列。">
 <title>工具深度解析 · 前端构建体系指南</title>
 <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
 <link rel="stylesheet" href="../assets/style.css">
@@ -18,16 +18,46 @@
 </header>
 <main class="content">
   <div class="breadcrumb"><a href="../index.html">首页</a> / 工具深度解析</div>
-  <h1>工具深度解析 · 27 篇</h1>
-  <p class="lead">本卷按构建栈的三层角色分为三组：编译器负责把源码转换与优化（esbuild、Oxc），打包器负责模块图与产物拼装（Rollup、Rolldown、Webpack），构建工具负责把前两者封装成开箱即用的整机（Vite、Rsbuild）。每篇都包含架构设计与源码级解析：Oxc 讲透 parser / semantic / transformer / minifier，Rolldown 讲透 scan / link / generate。原有 Rsbuild 入门与源码文章归入「构建工具」组，编号 R / S 表示原入门 / 原源码系列。</p>
-  <nav class="group-nav"><a href="#deep-dive-compiler">编译器 · Compiler · 4 篇</a><a href="#deep-dive-bundler">打包器 · Bundler · 5 篇</a><a href="#deep-dive-build-tool">构建工具 · Build Tool · 18 篇</a></nav>
+  <h1>工具深度解析 · 32 篇</h1>
+  <p class="lead">本卷按构建栈的三层角色分为三组：编译器负责把源码转换与优化（esbuild、Oxc，以及五篇与工具无关的通用算法），打包器负责模块图与产物拼装（Rollup、Rolldown、Webpack），构建工具负责把前两者封装成开箱即用的整机（Vite、Rsbuild）。编译器组先读 C1–C5 建立算法底座——分词与语法分析、AST 遍历与改写、作用域与符号解析、代码生成与 Source Map、压缩与混淆——再看 esbuild 的两阶段流水线与 Oxc 的 arena AST；Oxc 讲透 parser / semantic / transformer / minifier，Rolldown 讲透 scan / link / generate。原有 Rsbuild 入门与源码文章归入「构建工具」组，编号 R / S 表示原入门 / 原源码系列。</p>
+  <nav class="group-nav"><a href="#deep-dive-compiler">编译器 · Compiler · 9 篇</a><a href="#deep-dive-bundler">打包器 · Bundler · 5 篇</a><a href="#deep-dive-build-tool">构建工具 · Build Tool · 18 篇</a></nav>
   <section class="group-block" id="deep-dive-compiler">
     <div class="group-head">
-      <h2><span class="badge purple">编译器</span> 编译器 · Compiler <span class="group-count">4 篇</span></h2>
+      <h2><span class="badge purple">编译器</span> 编译器 · Compiler <span class="group-count">9 篇</span></h2>
       <p>把源码解析、转换、压缩成另一种形态，是构建栈的底座</p>
-      <p class="group-intro">这一组讲「代码如何被编译」。esbuild 用 Go 与两遍 parser 把编译做到极快，Oxc 用 Rust 的 arena AST 与索引化符号表重建整套编译工具箱。它们不负责拼装最终产物，却是上层 bundler 与 build tool 的性能引擎。</p>
+      <p class="group-intro">这一组讲「代码如何被编译」，分两段读。前五篇（C1–C5）抽掉具体工具，只讲编译器这类程序的通用算法：分词与语法分析、AST 遍历与改写、作用域与符号解析、代码生成与 Source Map、压缩与混淆。后四篇（E1/E2、O1/O2）看 esbuild 与 Oxc 如何用 Go 和 Rust 把这套算法工程化：esbuild 走两遍 parser 与两阶段流水线，Oxc 用 arena AST 与索引化符号表重建整条编译链。先读算法，再看实现，源码里的很多设计会变得理所当然。</p>
     </div>
-    <div class="cards"><a class="card" href="../deep-dive/01-esbuild-architecture.html">
+    <div class="cards"><a class="card" href="../deep-dive/c1-lexer-parser.html">
+    <div class="card-top"><span class="badge purple">编译器</span><span class="num">C1</span></div>
+    <h3>C1 · 词法与语法分析算法：从字符流到 AST</h3>
+    <p>抽掉具体工具，只讲前端编译器共用的解析算法：手写 tokenizer 的状态机、递归下降、Pratt 表达式解析、cover grammar、错误恢复，以及单遍与两遍的真实取舍。</p>
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="../deep-dive/c2-ast-traverse.html">
+    <div class="card-top"><span class="badge purple">编译器</span><span class="num">C2</span></div>
+    <h3>C2 · AST 遍历与变换算法：visitor、path 与树的改写</h3>
+    <p>遍历是编译器的核心循环。这篇讲三种遍历实现、enter/exit 协议、path 为什么必须存在、改写时节点失效与重复访问的坑，以及分派成本如何影响性能。</p>
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="../deep-dive/c3-scope-analysis.html">
+    <div class="card-top"><span class="badge purple">编译器</span><span class="num">C3</span></div>
+    <h3>C3 · 作用域与符号解析算法：binding、引用与重命名安全</h3>
+    <p>从「这个名字属于谁」出发，讲作用域树的构建、声明提升与 TDZ 的静态表示、两阶段引用消解、闭包捕获，以及为什么 Oxc 用索引代替对象链。</p>
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="../deep-dive/c4-codegen-sourcemap.html">
+    <div class="card-top"><span class="badge purple">编译器</span><span class="num">C4</span></div>
+    <h3>C4 · 代码生成与 Source Map 算法：从 AST 回到文本</h3>
+    <p>printer 不只是字符串拼接。这篇讲括号与优先级的判定规则、ASI 危险换行、输出缓冲策略，以及 Source Map 的增量编码与 VLQ 算法的完整实现。</p>
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="../deep-dive/c5-minify.html">
+    <div class="card-top"><span class="badge purple">编译器</span><span class="num">C5</span></div>
+    <h3>C5 · 压缩算法：副作用判定、常量折叠与符号混淆</h3>
+    <p>压缩不是「删空格」。这篇讲三层压缩的分工：AST 级的死代码与常量折叠、作用域级的符号混淆、输出级的字符选择，以及每一层各自的正确性前提。</p>
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="../deep-dive/01-esbuild-architecture.html">
     <div class="card-top"><span class="badge purple">编译器</span><span class="num">E1</span></div>
     <h3>01 · esbuild：设计原则与两阶段流水线</h3>
     <p>从 Go 源码看 esbuild 的定位、设计原则、API 形态与 scan / compile 两阶段流水线。</p>

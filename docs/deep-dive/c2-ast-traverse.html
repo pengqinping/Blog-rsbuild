@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="树建好之后，transform、lint、minify、tree shaking 全都绕着「遍历」转。看起来只是一个递归，实际要回答四个问题：递归会不会爆栈、什么时候处理子树、改树之后游标还准不准、新插入的节点要不要再访问。Babel、ESLint、Oxc 对这些问题的答案不同，性能差出一个数量级，设计差异也就藏在这些细节里。">
+<title>C2 · AST 遍历与变换算法：visitor、path 与树的改写 · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / <a href="../deep-dive/index.html#deep-dive-compiler">编译器 · Compiler</a> / C2 · AST 遍历与变换算法：visitor、path 与树的改写</div>
+  <div class="article-head">
+    <span class="badge purple">编译器</span>
+    <h1>C2 · AST 遍历与变换算法：visitor、path 与树的改写</h1>
+    <p class="digest">树建好之后，transform、lint、minify、tree shaking 全都绕着「遍历」转。看起来只是一个递归，实际要回答四个问题：递归会不会爆栈、什么时候处理子树、改树之后游标还准不准、新插入的节点要不要再访问。Babel、ESLint、Oxc 对这些问题的答案不同，性能差出一个数量级，设计差异也就藏在这些细节里。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#一-三种遍历实现">一、三种遍历实现</a><a href="#1-1-递归-最直观-也最容易爆栈">1.1 递归：最直观，也最容易爆栈</a><a href="#1-2-显式栈-把递归改成状态机">1.2 显式栈：把递归改成状态机</a><a href="#1-3-索引化遍历-oxc-的选择">1.3 索引化遍历：Oxc 的选择</a><a href="#1-4-三种实现对比">1.4 三种实现对比</a><a href="#二-visitor-协议-enter-与-exit">二、visitor 协议：enter 与 exit</a><a href="#2-1-多个插件如何合并">2.1 多个插件如何合并</a><a href="#2-2-遍历顺序">2.2 遍历顺序</a><a href="#三-path-为什么光有-node-不够">三、path：为什么光有 node 不够</a><a href="#3-1-path-的缓存会失效">3.1 path 的缓存会失效</a><a href="#四-改写时的四个坑">四、改写时的四个坑</a><a href="#4-1-新插入的节点要不要再访问">4.1 新插入的节点要不要再访问</a><a href="#4-2-节点复用会造出-dag">4.2 节点复用会造出 DAG</a><a href="#4-3-遍历中修改数组">4.3 遍历中修改数组</a><a href="#4-4-arena-下的删除">4.4 arena 下的删除</a><a href="#五-一个可运行的迭代遍历">五、一个可运行的迭代遍历</a><a href="#六-分派的成本">六、分派的成本</a><a href="#七-不动点-改到不再变化为止">七、不动点：改到不再变化为止</a><a href="#八-把结论收成一张表">八、把结论收成一张表</a></aside>
+    <article class="markdown"><h1 id="c2-ast-遍历与变换算法-visitor-path-与树的改写">C2 · AST 遍历与变换算法：visitor、path 与树的改写</h1>
+<p>C1 的终点是一棵树。这一篇从树开始：<strong>怎么走完它，以及怎么在走的过程中安全地改它</strong>。</p>
+<p>先给一个直觉：如果你用的构建工具支持插件改代码，那它 80% 的工作量就在这个循环里。Babel 插件、ESLint 规则、PostCSS 插件、webpack loader，本质都是「注册一些访问者，等遍历来调用」。</p>
+<h2 id="一-三种遍历实现">一、三种遍历实现</h2>
+<h3 id="1-1-递归-最直观-也最容易爆栈">1.1 递归：最直观，也最容易爆栈</h3>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">function visit(node, visitors) {
+  visitors[node.type]?.(node);
+  for (const key of KEYS[node.type]) {
+    const child = node[key];
+    if (Array.isArray(child)) child.forEach((c) =&gt; c &amp;&amp; visit(c, visitors));
+    else if (child) visit(child, visitors);
+  }
+}</code></pre></div>
+<p>问题在于<strong>递归深度等于树的深度</strong>，而 JS 的表达式树可以很深：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">a + a + a + ... // 一万个加法，左结合 → 一万层左深树</code></pre></div>
+<p><code class="inline">1+1+1+...</code> 这种由构建产物拼出来的长表达式在真实项目里并不罕见，Node 默认栈在几千层就到顶了。Babel 因此有 <code class="inline">maxDepth</code> 保护，超出就抛错或切换策略。</p>
+<h3 id="1-2-显式栈-把递归改成状态机">1.2 显式栈：把递归改成状态机</h3>
+<p>用一个栈保存「节点 + 当前处理到第几个子节点 + 处于 enter 还是 exit」，就能避免爆栈：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">type Frame = { node: any; keys: string[]; i: number; entered: boolean };
+
+function traverse(root, visitors) {
+  const stack: Frame[] = [];
+
+  const enter = (node) =&gt; {
+    visitors[node.type]?.enter?.(node);
+    stack.push({ node, keys: KEYS[node.type] || [], i: 0, entered: true });
+  };
+
+  enter(root);
+  while (stack.length) {
+    const f = stack[stack.length - 1];
+    if (f.i &lt; f.keys.length) {
+      const key = f.keys[f.i];
+      const child = f.node[key];
+      if (Array.isArray(child)) {
+        // 数组要逐个推进，用一个小技巧：把数组展开成索引
+        if (f.i &gt;= 0 &amp;&amp; !f.arrayMode) { f.arrayMode = true; f.arr = child; f.arrIdx = 0; }
+        ...
+      }
+    }
+  }
+}</code></pre></div>
+<p>上面这段写全了会很啰嗦。工程上更常见的写法是<strong>先把子节点列表算出来，再压栈</strong>：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">function traverse(root, visitors) {
+  const stack = [{ node: root, phase: "enter" }];
+  while (stack.length) {
+    const { node, phase } = stack.pop();
+    if (phase === "exit") {
+      visitors[node.type]?.exit?.(node);
+      continue;
+    }
+    visitors[node.type]?.enter?.(node);
+    // exit 先入栈（后执行），子节点后入栈（先执行）
+    stack.push({ node, phase: "exit" });
+    const kids = childrenOf(node);
+    for (let i = kids.length - 1; i &gt;= 0; i--) stack.push({ node: kids[i], phase: "enter" });
+  }
+}</code></pre></div>
+<p>这就是「逆序压栈」技巧：栈是后进先出，所以要让子节点先处理、exit 最后处理，就得<strong>倒着压</strong>。一百行以内能写完，且深度只受内存限制。</p>
+<h3 id="1-3-索引化遍历-oxc-的选择">1.3 索引化遍历：Oxc 的选择</h3>
+<p>Oxc 的 AST 存在 arena 里，外加一张 <code class="inline">AstNodes</code> 表记录每个节点的 parent 与子节点索引。遍历可以完全不递归：</p>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">// 简化示意：按节点 ID 顺序推进，配合 parent 指针回退
+let mut current = program_id;
+loop {
+  visit(current);
+  current = match next_node_id(current) {
+    Some(next) =&gt; next,
+    None =&gt; break,
+  };
+}</code></pre></div>
+<p>好处是：内存连续、无函数调用开销、可以并行分段（Rolldown 的 scan 就是这么做的）。坏处是：<strong>你必须先有一张完整的节点表</strong>，也就是 parser 要把所有节点登记进去，不能像 Babel 那样随手造一个游离对象。</p>
+<h3 id="1-4-三种实现对比">1.4 三种实现对比</h3>
+<div class="table-wrap"><table><thead><tr><th>实现</th><th>代表</th><th>深度风险</th><th>内存局部性</th><th>改写友好度</th></tr></thead><tbody><tr><td>递归</td><td>Babel、ESLint</td><td>有（几千层）</td><td>差（对象分散）</td><td>高（path 直接可用）</td></tr><tr><td>显式栈</td><td>多数手写工具</td><td>无</td><td>中</td><td>中（要手动维护游标）</td></tr><tr><td>索引化</td><td>Oxc、Rolldown</td><td>无</td><td>好</td><td>低（改结构要重建表）</td></tr></tbody></table></div>
+<h2 id="二-visitor-协议-enter-与-exit">二、visitor 协议：enter 与 exit</h2>
+<p>访问者模式在编译器里的标准形态是<strong>双阶段回调</strong>：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const visitor = {
+  CallExpression: {
+    enter(path) { /* 进入节点，子节点还没处理 */ },
+    exit(path)  { /* 离开节点，子节点已全部处理完 */ },
+  },
+};</code></pre></div>
+<p>为什么需要 exit？因为很多分析是<strong>自底向上</strong>的：</p>
+<ul>
+<li>常量折叠：先算完子表达式，才能算父表达式</li>
+<li>变量使用次数统计：子树遍历完才知道用了没有</li>
+<li>类型推断：参数类型来自子节点</li>
+</ul>
+<p>所以规则很简单：<strong>向下传递信息用 enter，向上汇总信息用 exit</strong>。</p>
+<h3 id="2-1-多个插件如何合并">2.1 多个插件如何合并</h3>
+<p>一个工程里可能同时有 10 个 Babel 插件。如果每个插件单独遍历一次，树要被走 10 遍。Babel 的做法是<strong>把所有插件的 visitor 合并成一个大 visitor</strong>，一次遍历按类型分派：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">// 合并后的结构大致是
+merged = {
+  Identifier: [pluginA_enter, pluginB_enter],  // 按插件顺序
+  CallExpression: [pluginA_enter, pluginC_enter],
+}</code></pre></div>
+<p>这带来一个必须记住的语义：<strong>同一节点的多个访问者按插件注册顺序执行</strong>，而 <code class="inline">enter</code> 与 <code class="inline">exit</code> 的执行顺序是镜像的（A.enter → B.enter → ... → B.exit → A.exit），类似洋葱。</p>
+<p>Rolldown / Oxc 的 transformer 也是这个思路，只不过它把「插件」换成了「内置 transform」，顺序在源码里写死（O2 里讲过 <code class="inline">all callbacks must run in order</code>）。</p>
+<h3 id="2-2-遍历顺序">2.2 遍历顺序</h3>
+<p>前序（enter 先于子节点）与后序（exit 后于子节点）是两棵不同的访问序列。判断某个工具的顺序，只要看它对 <code class="inline">a = b</code> 是先报 <code class="inline">AssignmentExpression</code> 还是先报 <code class="inline">Identifier</code>。</p>
+<p>对改写来说，顺序决定「你看到的树是什么样」：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">// 插件 A 在 exit 时把 x 换成 y，插件 B 在 enter 时读 x
+// 那么 B 看到的是 x 还是 y，取决于两者相对顺序与阶段</code></pre></div>
+<p>这类 bug 极难排查，所以成熟工具都会明确文档化顺序，甚至提供 <code class="inline">order: "pre" | "post"</code> 这样的显式声明（Rsbuild 的 hook 就有 <code class="inline">order: 'post'</code>，见 S8）。</p>
+<h2 id="三-path-为什么光有-node-不够">三、path：为什么光有 node 不够</h2>
+<p>只把 node 传给访问者，会遇到一个硬问题：<strong>你想替换它，但不知道它挂在哪</strong>。</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">function visit(node) {
+  node = newNode;   // 没用，父节点还指着旧对象
+}</code></pre></div>
+<p>所以 Babel 引入了 <code class="inline">NodePath</code>，它同时持有：</p>
+<div class="table-wrap"><table><thead><tr><th>字段</th><th>作用</th></tr></thead><tbody><tr><td><code class="inline">node</code></td><td>当前节点</td></tr><tr><td><code class="inline">parent</code></td><td>父节点</td></tr><tr><td><code class="inline">parentPath</code></td><td>父 path（可向上找 scope）</td></tr><tr><td><code class="inline">key</code></td><td>在父节点里的属性名</td></tr><tr><td><code class="inline">container</code></td><td>真正持有它的对象或数组</td></tr><tr><td><code class="inline">scope</code></td><td>最近的作用域</td></tr><tr><td><code class="inline">hub</code></td><td>工具注入的上下文（如 <code class="inline">addHelper</code>）</td></tr></tbody></table></div>
+<p>有了 <code class="inline">container</code> 和 <code class="inline">key</code>，替换就是一次赋值：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">path.replaceWith(t.identifier("y"));   // 内部做 container[key] = newNode
+path.remove();                         // 数组里 splice，或对象属性置空</code></pre></div>
+<p>这就是 path 存在的唯一理由：<strong>让「节点」知道自己「在哪」</strong>。代价是每个节点都要额外包一层对象，内存和 GC 压力都上去了——这也是 Oxc 不走 path 路线、改用 parent 索引的原因。</p>
+<h3 id="3-1-path-的缓存会失效">3.1 path 的缓存会失效</h3>
+<p>Babel 的 path 上缓存了 <code class="inline">scope</code>、<code class="inline">parent</code>、<code class="inline">key</code> 等信息。一旦你移动或替换了节点，这些缓存就可能过期：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">path.replaceWith(otherPath.node);  // 之后 path.scope 可能还是旧的
+path.scope.crawl();                // 手动重算作用域</code></pre></div>
+<p>理解这一点，就能理解为什么 Babel 插件里经常出现 <code class="inline">path.scope.crawl()</code> 这种看起来「没必要」的调用。</p>
+<h2 id="四-改写时的四个坑">四、改写时的四个坑</h2>
+<h3 id="4-1-新插入的节点要不要再访问">4.1 新插入的节点要不要再访问</h3>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">// 把 a * 2 改写成 a + a
+path.replaceWith(t.binaryExpression("+", left, right));</code></pre></div>
+<p>如果遍历器立刻访问新节点，可能会被同一个 visitor 再次匹配，造成<strong>无限循环</strong>（把 <code class="inline">a + a</code> 再改写一次……）。所以绝大多数实现规定：<strong>替换后的新节点默认不再进入</strong>，需要显式 <code class="inline">requeue</code> / <code class="inline">path.requeue()</code>。</p>
+<p>反过来，如果你希望新节点被处理（比如插入了一段需要降级的新语法），就必须主动 requeue。</p>
+<h3 id="4-2-节点复用会造出-dag">4.2 节点复用会造出 DAG</h3>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const id = t.identifier("x");
+path.replaceWith(t.binaryExpression("+", id, id));  // 同一个对象出现两次</code></pre></div>
+<p>树的定义是每个节点只有一个父亲。同一个对象挂两处，就变成了有向无环图。后续遍历会访问它两次、<code class="inline">parent</code> 指针会被覆盖、source map 的位置会错乱。<strong>插入前必须 clone</strong>：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const a = t.cloneNode(id);
+const b = t.cloneNode(id);</code></pre></div>
+<p>Babel 在部分 API 里会自动 clone，但不要依赖它——手动 clone 是最稳的习惯。</p>
+<h3 id="4-3-遍历中修改数组">4.3 遍历中修改数组</h3>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">path.parent.body.forEach(...) // 如果回调里 remove 了元素，索引就乱了</code></pre></div>
+<p>安全做法是倒序遍历，或者收集起来批量处理：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">for (let i = list.length - 1; i &gt;= 0; i--) { /* remove 安全 */ }</code></pre></div>
+<h3 id="4-4-arena-下的删除">4.4 arena 下的删除</h3>
+<p>Oxc / esbuild 的节点在 arena 里，<strong>不能单独释放</strong>。所以「删除」实际上是「从父节点的子节点列表里摘掉」，或者把节点改成 <code class="inline">EmptyStatement</code>。这带来一个反直觉的结论：</p>
+<blockquote>在 arena 模型里，改写不是「改对象」，而是「改引用关系」；能复用就复用，不能复用就新分配，旧节点留给整块 arena 一起释放。</blockquote>
+<h2 id="五-一个可运行的迭代遍历">五、一个可运行的迭代遍历</h2>
+<p>下面这段可以直接跑，是 C2 全部结论的最小实现：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">const KEYS = {
+  Program: ["body"],
+  VariableDeclaration: ["declarations"],
+  VariableDeclarator: ["id", "init"],
+  FunctionDeclaration: ["id", "params", "body"],
+  BlockStatement: ["body"],
+  ReturnStatement: ["argument"],
+  ExpressionStatement: ["expression"],
+  BinaryExpression: ["left", "right"],
+  CallExpression: ["callee", "arguments"],
+  Identifier: [],
+  NumericLiteral: [],
+};
+
+function childrenOf(node) {
+  const out = [];
+  for (const k of KEYS[node.type] || []) {
+    const v = node[k];
+    if (Array.isArray(v)) for (const c of v) c &amp;&amp; out.push(c);
+    else if (v) out.push(v);
+  }
+  return out;
+}
+
+function traverse(root, visitor) {
+  const stack = [{ node: root, phase: "enter" }];
+  while (stack.length) {
+    const { node, phase } = stack.pop();
+    const h = visitor[node.type];
+    if (phase === "exit") { h?.exit?.(node); continue; }
+    h?.enter?.(node);
+    stack.push({ node, phase: "exit" });
+    const kids = childrenOf(node);
+    for (let i = kids.length - 1; i &gt;= 0; i--) {
+      stack.push({ node: kids[i], phase: "enter" });
+    }
+  }
+}
+
+// 用法：统计所有标识符
+const names = [];
+traverse(ast, {
+  Identifier: { enter: (n) =&gt; names.push(n.name) },
+});</code></pre></div>
+<p>它没有 path、不能安全替换，但把「显式栈 + enter/exit + 逆序压栈」三件事讲全了。Babel 的 <code class="inline">traverse</code> 在这之上加了 path、scope、requeue 和错误处理，本质没变。</p>
+<h2 id="六-分派的成本">六、分派的成本</h2>
+<p>遍历里最热的操作是「根据节点类型找处理函数」。三种写法，性能差很多：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">// 1. 字符串 switch：V8 会优化成跳转表，但类型多时退化
+switch (node.type) { case "Identifier": ... }
+
+// 2. 对象查找：一次 hash，命中率高时很快
+visitor[node.type]?.enter?.(node);
+
+// 3. 整数 tag + 跳转表：Rust / Go 里的 match，编译期生成跳转表
+match node.tag { IDENT =&gt; ..., CALL =&gt; ... }</code></pre></div>
+<p>对于「只关心两三种节点」的插件，还有一层优化：<strong>先判断有没有该类型的 visitor，没有就整棵子树跳过</strong>。ESLint 的 <code class="inline">visitorKeys</code> 与 Babel 的 <code class="inline">shouldSkip</code> 都在做这件事。</p>
+<h2 id="七-不动点-改到不再变化为止">七、不动点：改到不再变化为止</h2>
+<p>有些变换必须反复跑才能收敛：</p>
+<ul>
+<li>常量折叠把 <code class="inline">1 + 2</code> 变成 <code class="inline">3</code> 后，<code class="inline">3 * 4</code> 才能继续折叠</li>
+<li>死代码消除删掉一个分支后，新的死代码才暴露出来</li>
+</ul>
+<p>所以压缩器普遍是「多轮 pass」结构：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">let changed = true;
+let round = 0;
+while (changed &amp;&amp; round++ &lt; MAX_ROUNDS) {
+  changed = false;
+  changed = foldConstants(ast) || changed;
+  changed = eliminateDeadCode(ast) || changed;
+}</code></pre></div>
+<p>两个工程细节：</p>
+<ol>
+<li><strong>必须设上限</strong>。没有上界的收敛循环在畸形输入上会跑很久。</li>
+<li><strong>变化要能廉价检测</strong>。用一个 <code class="inline">dirty</code> 标志或节点版本号，比「深比较两棵树」便宜得多。</li>
+</ol>
+<p>C5 会具体讲压缩器里 pass 的顺序，这里只需记住：遍历是骨架，收敛是策略。</p>
+<h2 id="八-把结论收成一张表">八、把结论收成一张表</h2>
+<div class="table-wrap"><table><thead><tr><th>问题</th><th>递归</th><th>显式栈</th><th>索引化</th></tr></thead><tbody><tr><td>深树</td><td>会爆栈</td><td>安全</td><td>安全</td></tr><tr><td>替换节点</td><td>path 直接支持</td><td>要自己维护 container</td><td>改子节点列表</td></tr><tr><td>插入后是否重访</td><td>由实现决定</td><td>显式控制</td><td>需重建节点表</td></tr><tr><td>多插件合并</td><td>一次遍历合并 visitor</td><td>同</td><td>同</td></tr><tr><td>典型代表</td><td>Babel、ESLint</td><td>多数工具</td><td>Oxc、Rolldown</td></tr></tbody></table></div>
+<p>下一篇从「怎么走」转向「走的时候要知道什么」：<strong>变量声明在哪、引用指向谁</strong>——作用域与符号解析。</p><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · 迷你编译器实验室：一份代码走完五个阶段</h2><a class="demo-open" href="../demos/17-compiler-lab.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/17-compiler-lab.html" title="迷你编译器实验室：一份代码走完五个阶段" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <a class="prev" href="../deep-dive/c1-lexer-parser.html">← C1 · 词法与语法分析算法：从字符流到 AST</a>
+    <a class="next" href="../deep-dive/c3-scope-analysis.html">C3 · 作用域与符号解析算法：binding、引用与重命名安全 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

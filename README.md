@@ -8,9 +8,9 @@
 
 - **构建体系概览（5 篇）**：从源码到产物的链路、内核与整机的分层、模块图与 Tree Shaking、AST 与编译层、插件体系
 - **代表工具横评（4 篇）**：工具地图、八维评分、Rust 内核三巨头（Rspack/Rolldown/Oxc）、整机对比（Vite 8/Rsbuild 2/Webpack 5）
-- **工具深度解析（27 篇）**：按构建栈三层角色分为三组——编译器 Compiler（4 篇：esbuild E1/E2、Oxc O1/O2）、打包器 Bundler（5 篇：Rollup RU1/RU2、Rolldown RD1/RD2、Webpack W1）、构建工具 Build Tool（18 篇：Vite V1–V3、Rsbuild 入门 R1–R6 与源码 S0–S8）。每组有独立导航锚点，文章上一篇/下一篇在组内导航、组末导流到下一组。每个主题都包含源码架构解析：Oxc 讲透 parser/semantic/transformer/minifier/codegen，Rolldown 讲透 scan/link/generate 三阶段，Webpack 以 Compiler/Compilation/Tapable 作为参照系。
+- **工具深度解析（32 篇）**：按构建栈三层角色分为三组——编译器 Compiler（9 篇：通用算法 C1–C5 与 esbuild E1/E2、Oxc O1/O2）、打包器 Bundler（5 篇：Rollup RU1/RU2、Rolldown RD1/RD2、Webpack W1）、构建工具 Build Tool（18 篇：Vite V1–V3、Rsbuild 入门 R1–R6 与源码 S0–S8）。编译器组开头五篇抽掉具体工具，只讲通用算法：分词与语法分析、AST 遍历与改写、作用域与符号解析、代码生成与 Source Map、压缩与混淆；先用这五篇建立算法底座，再看 esbuild 与 Oxc 的工程实现。每组有独立导航锚点，文章上一篇/下一篇在组内导航、组末导流到下一组。Rolldown 讲透 scan/link/generate 三阶段，Webpack 以 Compiler/Compilation/Tapable 作为参照系。
 
-交互 Demo 目前 16 个：工具地图与八维评分、Oxc 编译流水线、Rolldown 三阶段流水线、Webpack 生命周期时间线、Vite 工具链实验室、Rollup 双阶段实验室、esbuild 流水线实验室、构建链路播放器、工具层级定位器、配置实验台、插件实验室、源码地图、Hook 实验台、构建流水线、Vant CLI 实验台、AST 层级探测器。
+交互 Demo 目前 17 个：工具地图与八维评分、迷你编译器实验室（分词 → AST → 作用域 → 压缩输出）、Oxc 编译流水线、Rolldown 三阶段流水线、Webpack 生命周期时间线、Vite 工具链实验室、Rollup 双阶段实验室、esbuild 流水线实验室、构建链路播放器、工具层级定位器、配置实验台、插件实验室、源码地图、Hook 实验台、构建流水线、Vant CLI 实验台、AST 层级探测器。
 
 ## 本地构建
 

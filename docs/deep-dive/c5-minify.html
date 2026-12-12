@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="一个压缩器要同时做三件事：让代码变短、让代码跑得一样、让 gzip 也能跟着变小。三者互相牵制。删掉一句「看起来没用」的代码可能删掉了副作用；把变量改成单字母可能撞上闭包；把换行去掉可能触发 ASI。这篇按「副作用 → 折叠 → 消除 → 改名 → 收敛」的顺序，把压缩器的算法骨架搭起来。">
+<title>C5 · 压缩算法：副作用判定、常量折叠与符号混淆 · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / <a href="../deep-dive/index.html#deep-dive-compiler">编译器 · Compiler</a> / C5 · 压缩算法：副作用判定、常量折叠与符号混淆</div>
+  <div class="article-head">
+    <span class="badge purple">编译器</span>
+    <h1>C5 · 压缩算法：副作用判定、常量折叠与符号混淆</h1>
+    <p class="digest">一个压缩器要同时做三件事：让代码变短、让代码跑得一样、让 gzip 也能跟着变小。三者互相牵制。删掉一句「看起来没用」的代码可能删掉了副作用；把变量改成单字母可能撞上闭包；把换行去掉可能触发 ASI。这篇按「副作用 → 折叠 → 消除 → 改名 → 收敛」的顺序，把压缩器的算法骨架搭起来。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#一-三层压缩-各管一段">一、三层压缩，各管一段</a><a href="#二-一切的前提-副作用判定">二、一切的前提：副作用判定</a><a href="#2-1-判定表">2.1 判定表</a><a href="#2-2-pure-注解-把判定权交给作者">2.2 PURE 注解：把判定权交给作者</a><a href="#2-3-为什么这条最难">2.3 为什么这条最难</a><a href="#三-常量折叠与传播">三、常量折叠与传播</a><a href="#3-1-折叠">3.1 折叠</a><a href="#3-2-陷阱-js-的数值语义">3.2 陷阱：JS 的数值语义</a><a href="#3-3-传播">3.3 传播</a><a href="#3-4-常量条件与-环境折叠">3.4 常量条件与「环境折叠」</a><a href="#四-死代码消除-dce">四、死代码消除（DCE）</a><a href="#4-1-三类死代码">4.1 三类死代码</a><a href="#4-2-消除顺序">4.2 消除顺序</a><a href="#4-3-dce-与-tree-shaking-不是一回事">4.3 DCE 与 tree shaking 不是一回事</a><a href="#4-4-一个常见误判">4.4 一个常见误判</a><a href="#五-符号混淆-mangle">五、符号混淆（mangle）</a><a href="#5-1-目标-用最短的名字装最多的引用">5.1 目标：用最短的名字装最多的引用</a><a href="#5-2-名字分配算法">5.2 名字分配算法</a><a href="#5-3-绝对不能改的名字">5.3 绝对不能改的名字</a><a href="#5-4-作用域复用">5.4 作用域复用</a><a href="#5-5-属性名混淆">5.5 属性名混淆</a><a href="#六-多轮与收敛">六、多轮与收敛</a><a href="#七-怎么衡量效果">七、怎么衡量效果</a><a href="#八-正确性怎么保证">八、正确性怎么保证</a><a href="#九-编译器组收尾">九、编译器组收尾</a></aside>
+    <article class="markdown"><h1 id="c5-压缩算法-副作用判定-常量折叠与符号混淆">C5 · 压缩算法：副作用判定、常量折叠与符号混淆</h1>
+<p>前面四篇建立了一条完整的编译链。这一篇给链条加最后一道工序：<strong>在语义不变的前提下，让输出尽可能小</strong>。</p>
+<p>先破除一个误解：压缩不是后处理，它就是编译。terser、esbuild 的 minifier、Oxc 的 minifier，做的都是「解析 → 多轮 AST 变换 → 打印」，和 Babel 插件没有本质区别，只是变换的目标函数是「字节数」。</p>
+<h2 id="一-三层压缩-各管一段">一、三层压缩，各管一段</h2>
+<div class="table-wrap"><table><thead><tr><th>层</th><th>手段</th><th>依赖</th><th>典型收益</th></tr></thead><tbody><tr><td>AST 级</td><td>常量折叠、死代码消除、表达式简化</td><td>语义分析</td><td>10%–30%</td></tr><tr><td>作用域级</td><td>标识符改名（mangle）</td><td>binding 与引用（C3）</td><td>10%–25%</td></tr><tr><td>输出级</td><td>去空白、短属性名、字符选择</td><td>printer（C4）</td><td>5%–15%</td></tr></tbody></table></div>
+<p>三层必须按顺序配合：<strong>先折叠与消除，再改名</strong>。反过来的话，你花力气给一批马上要被删掉的变量起了短名，纯属浪费。</p>
+<h2 id="二-一切的前提-副作用判定">二、一切的前提：副作用判定</h2>
+<p>压缩器每删一样东西，都要先回答一个问题：<strong>删掉它，程序行为会变吗？</strong></p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">const a = 1;        // 可删（无副作用，且未被使用）
+const b = f();      // 不可删：f 可能有副作用
+const c = obj.x;    // 一般不可删：可能是 getter
+"use strict";       // 不可删：指令序言</code></pre></div>
+<h3 id="2-1-判定表">2.1 判定表</h3>
+<div class="table-wrap"><table><thead><tr><th>表达式</th><th>可安全删除？</th><th>原因</th></tr></thead><tbody><tr><td>字面量</td><td>是</td><td>无副作用</td></tr><tr><td>标识符读取</td><td>一般可以</td><td>除非触发 TDZ 或全局 getter</td></tr><tr><td>二元运算</td><td>操作数都安全则安全</td><td>除零不抛错，但 <code class="inline">+</code> 可能触发 valueOf</td></tr><tr><td>函数调用</td><td>否</td><td>副作用未知</td></tr><tr><td><code class="inline">new X()</code></td><td>否</td><td>构造函数可能有副作用</td></tr><tr><td>属性读取</td><td>否</td><td>getter</td></tr><tr><td>赋值</td><td>否</td><td>改变状态</td></tr><tr><td>箭头函数/函数表达式</td><td>是（若不引用外部）</td><td>创建函数本身无副作用</td></tr></tbody></table></div>
+<h3 id="2-2-pure-注解-把判定权交给作者">2.2 PURE 注解：把判定权交给作者</h3>
+<p>工具无法知道 <code class="inline">React.createElement</code> 有没有副作用，于是有了约定：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">const el = /*#__PURE__*/ React.createElement("div", null, "hi");</code></pre></div>
+<p>注释告诉压缩器：<strong>如果这个调用的返回值没被使用，整个调用可以删掉</strong>。Rollup、terser、esbuild、webpack 都识别这个标记；Babel 插件写 <code class="inline">/<em>#__PURE__</em>/</code> 也很常见。</p>
+<p>同类标记还有 <code class="inline">/<em>#__NO_SIDE_EFFECTS__</em>/</code>（标记函数声明本身无副作用），用于 <code class="inline">import { x } from</code> 的摇树判断。</p>
+<h3 id="2-3-为什么这条最难">2.3 为什么这条最难</h3>
+<p>副作用判定是<strong>不可判定问题</strong>的近似。任何压缩器都会在某个 corner case 上做出错误判断，所以工程上的原则是：</p>
+<blockquote>宁可少优化，不可改语义。</blockquote>
+<p>terser 有一堆 <code class="inline">unsafe_*</code> 选项，正是因为「更激进 = 更可能改变行为」，需要用户显式承担风险。</p>
+<h2 id="三-常量折叠与传播">三、常量折叠与传播</h2>
+<h3 id="3-1-折叠">3.1 折叠</h3>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">1 + 2 * 3        →  7
+"a" + "b"        →  "ab"
+!true            →  false
+1 &lt; 2            →  true
+`a${1}b`         →  "a1b"</code></pre></div>
+<p>实现就是在 <code class="inline">BinaryExpression</code> 的 exit 阶段：如果两个操作数都是字面量，算出来，替换成字面量节点。</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">function foldBinary(node) {
+  if (!isLiteral(node.left) || !isLiteral(node.right)) return null;
+  const v = evaluate(node.operator, node.left.value, node.right.value);
+  return v === UNKNOWN ? null : literal(v);
+}</code></pre></div>
+<h3 id="3-2-陷阱-js-的数值语义">3.2 陷阱：JS 的数值语义</h3>
+<p>折叠不能直接用宿主语言的运算符，否则会算错：</p>
+<div class="table-wrap"><table><thead><tr><th>表达式</th><th>直觉结果</th><th>实际结果</th></tr></thead><tbody><tr><td><code class="inline">0.1 + 0.2</code></td><td><code class="inline">0.3</code></td><td><code class="inline">0.30000000000000004</code></td></tr><tr><td><code class="inline">1 / 0</code></td><td>Infinity</td><td>折叠成 <code class="inline">Infinity</code> 反而更长，通常不折</td></tr><tr><td><code class="inline">-0</code></td><td><code class="inline">0</code></td><td><code class="inline">Object.is(-0, 0)</code> 为 false，符号有意义</td></tr><tr><td><code class="inline">NaN</code></td><td><code class="inline">NaN</code></td><td>字面量 <code class="inline">NaN</code> 可能被局部变量遮蔽</td></tr><tr><td><code class="inline">2 ** 53 + 1</code></td><td>精确</td><td>精度丢失</td></tr><tr><td><code class="inline">"a".repeat(1e9)</code></td><td>能算</td><td>会撑爆内存，要设上限</td></tr></tbody></table></div>
+<p>所以成熟实现会：限定可折叠的运算符与数值范围、跳过 <code class="inline">NaN</code>/<code class="inline">Infinity</code> 这类「折了不划算」的结果、对字符串长度设阈值。</p>
+<h3 id="3-3-传播">3.3 传播</h3>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">const PI = 3.14;
+area(PI * r * r);     →   area(3.14 * r * r)</code></pre></div>
+<p>传播比折叠激进得多，因为它要把「值」带到使用点。前提是：</p>
+<ul>
+<li>变量是 <code class="inline">const</code>（或从未被重新赋值）；</li>
+<li>作用域内没有 <code class="inline">eval</code>；</li>
+<li>使用点不跨越会改变值的边界（如循环里的闭包）。</li>
+</ul>
+<h3 id="3-4-常量条件与-环境折叠">3.4 常量条件与「环境折叠」</h3>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">if (process.env.NODE_ENV === "production") {
+  enableProd();
+} else {
+  enableDev();
+}</code></pre></div>
+<p>压缩器自己不知道 <code class="inline">process.env</code> 的值，这一步通常由<strong>构建工具的 Define 替换</strong>完成（webpack 的 DefinePlugin、Vite 的 <code class="inline">define</code>、Rsbuild 的 <code class="inline">source.define</code>）：先把 <code class="inline">process.env.NODE_ENV</code> 换成 <code class="inline">"production"</code>，再由压缩器折叠条件、删掉死分支。</p>
+<p>这也解释了一个常见现象：<strong>同一份代码，在不同 <code class="inline">define</code> 下体积差异巨大</strong>。不是压缩器聪明，是死分支根本没被保留。</p>
+<h2 id="四-死代码消除-dce">四、死代码消除（DCE）</h2>
+<h3 id="4-1-三类死代码">4.1 三类死代码</h3>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">function f() {
+  return 1;
+  console.log("never");      // 1. 不可达代码
+}
+
+function g() {
+  var unused = 1;            // 2. 未使用的声明
+  var used = compute();      //    但初始化有副作用 → 保留调用
+  return used;
+}
+
+if (false) { setup(); }      // 3. 常量条件为假的分支</code></pre></div>
+<h3 id="4-2-消除顺序">4.2 消除顺序</h3>
+<p>一个可用的顺序是：</p>
+<ol>
+<li><strong>折叠常量</strong>（让条件变成字面量）</li>
+<li><strong>简化条件</strong>（<code class="inline">if (true) A else B</code> → <code class="inline">A</code>）</li>
+<li><strong>删不可达语句</strong>（<code class="inline">return</code>/<code class="inline">throw</code> 之后的兄弟节点）</li>
+<li><strong>删未使用声明</strong>（引用计数为 0，且初始化无副作用）</li>
+<li><strong>简化块与序列</strong>（单语句块去掉 <code class="inline">{}</code>，逗号表达式合并）</li>
+</ol>
+<p>跑完一轮，新的可折叠结构会出现，所以要回到第 1 步——这就是 C2 讲的「不动点」。</p>
+<h3 id="4-3-dce-与-tree-shaking-不是一回事">4.3 DCE 与 tree shaking 不是一回事</h3>
+<div class="table-wrap"><table><thead><tr><th></th><th>DCE</th><th>Tree shaking</th></tr></thead><tbody><tr><td>粒度</td><td>语句 / 表达式</td><td>模块导出</td></tr><tr><td>依赖</td><td>局部副作用分析</td><td>跨模块引用图</td></tr><tr><td>代表</td><td>terser、esbuild minify</td><td>Rollup、webpack、Rolldown</td></tr><tr><td>典型效果</td><td>删掉 <code class="inline">if(false)</code> 分支</td><td>删掉整个未被 import 的模块</td></tr></tbody></table></div>
+<p>两者会叠加：tree shaking 决定「哪些模块进来」，DCE 决定「进来的模块里哪些语句留下」。打包器组（RU1、RD1）讲的模块图，就是 tree shaking 的输入。</p>
+<h3 id="4-4-一个常见误判">4.4 一个常见误判</h3>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">class A { foo() {} bar() {} }</code></pre></div>
+<p>如果一个类被实例化但 <code class="inline">bar</code> 从未调用，能不能删 <code class="inline">bar</code>？静态分析通常<strong>不敢</strong>：方法可能被动态调用（<code class="inline">obj["b" + "ar"]()</code>）、可能被外部代码拿到、可能有装饰器。这类「方法级摇树」只在极少数工具里以 opt-in 形式存在。</p>
+<h2 id="五-符号混淆-mangle">五、符号混淆（mangle）</h2>
+<h3 id="5-1-目标-用最短的名字装最多的引用">5.1 目标：用最短的名字装最多的引用</h3>
+<p>名字长度和可容纳数量：</p>
+<ul>
+<li>1 个字符：<code class="inline">a-z A-Z $ _</code> 共 <strong>54</strong> 个</li>
+<li>2 个字符：54 × 64 = <strong>3456</strong> 个（后续字符可用数字）</li>
+<li>3 个字符：54 × 64 × 64 ≈ <strong>22 万</strong> 个</li>
+</ul>
+<p>所以「出现次数最多的变量给最短的名字」是核心策略。terser 的做法分两步：</p>
+<ol>
+<li><strong>统计字符频率</strong>：扫一遍输出，统计每个字符出现次数，按频率排序得到字母表；</li>
+<li><strong>按引用次数降序分配</strong>：引用越多的 binding，越早拿到短名。</li>
+</ol>
+<p>这不是严格最优（最优是带冲突约束的编码问题，接近 Huffman），但足够好且 O(n log n)。</p>
+<h3 id="5-2-名字分配算法">5.2 名字分配算法</h3>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">function mangleScope(scope) {
+  // 1. 收集本层需要改名的 binding，按引用数降序
+  const bindings = [...scope.bindings.values()]
+    .filter((b) =&gt; canMangle(b))
+    .sort((a, b) =&gt; b.references.length - a.references.length);
+
+  // 2. 本层已被占用的名字（不能改的：导出、eval 作用域内、arguments…）
+  const taken = new Set(scope.bindings.keys());
+
+  for (const b of bindings) {
+    for (const cand of generateNames()) {
+      if (taken.has(cand)) continue;
+      if (conflictsWithOuter(b, cand)) continue;    // C3 的冲突检查
+      taken.add(cand);
+      rename(b, cand);
+      break;
+    }
+  }
+}</code></pre></div>
+<p><code class="inline">generateNames()</code> 按 base54 的顺序产出：<code class="inline">a, b, c, ..., z, A, ..., Z, $, _, aa, ab, ...</code>。</p>
+<h3 id="5-3-绝对不能改的名字">5.3 绝对不能改的名字</h3>
+<div class="table-wrap"><table><thead><tr><th>情况</th><th>原因</th></tr></thead><tbody><tr><td>导出名 <code class="inline">export function foo</code></td><td>是模块对外契约</td></tr><tr><td>导入名的本地绑定</td><td>可以改，但引用要一起改（工具通常保守不改）</td></tr><tr><td>全局变量 <code class="inline">window.x</code></td><td>外部可能依赖</td></tr><tr><td><code class="inline">eval</code> 所在作用域内的变量</td><td>字符串可能引用</td></tr><tr><td><code class="inline">with</code> 块内的变量</td><td>动态作用域</td></tr><tr><td><code class="inline">arguments</code></td><td>隐式绑定</td></tr><tr><td>函数 <code class="inline">.name</code> 被读取时</td><td>改名会改变 <code class="inline">fn.name</code></td></tr></tbody></table></div>
+<p>最后一条常被忽略：<code class="inline">fn.name</code> 是可观测的，一些框架（依赖注入、序列化）真的会读它。terser 有 <code class="inline">keep_fnames</code> 选项正是为此。</p>
+<h3 id="5-4-作用域复用">5.4 作用域复用</h3>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">function f() {
+  { let alpha = 1; console.log(alpha); }
+  { let beta = 2; console.log(beta); }
+}</code></pre></div>
+<p>两个块作用域不重叠，可以都叫 <code class="inline">a</code>。能否复用取决于「可见范围是否相交」，这是 C3 里 <code class="inline">conflicts()</code> 的另一面。terser 会做这种复用，这也是它通常比「只做全局唯一改名」的工具压得更狠的原因。</p>
+<h3 id="5-5-属性名混淆">5.5 属性名混淆</h3>
+<p>变量名之外，属性名（<code class="inline">obj.longPropertyName</code>）往往占更多字节。但属性混淆风险极高：属性可能被外部访问、可能出现在 JSON、可能被字符串索引。所以：</p>
+<ul>
+<li>默认<strong>不混淆属性</strong>；</li>
+<li>需要显式开启（terser 的 <code class="inline">mangle.properties</code>），并配置保留名单；</li>
+<li>更安全的做法是构建期用常量替代（如 <code class="inline">obj[PROP]</code> 配合 <code class="inline">define</code>）。</li>
+</ul>
+<h2 id="六-多轮与收敛">六、多轮与收敛</h2>
+<p>压缩器的 pass 顺序不是随意的，因为它决定了「一轮能走多远」：</p>
+<div class="code-block"><pre><code>fold → propagate → simplify → dce → inline → fold → ...</code></pre></div>
+<p>典型的多轮实现：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">let prevSize = Infinity;
+for (let round = 0; round &lt; MAX_ROUNDS; round++) {
+  const sizeBefore = measure(ast);
+  foldConstants(ast);
+  eliminateDeadCode(ast);
+  simplifyExpressions(ast);
+  const sizeAfter = measure(ast);
+  if (sizeAfter &gt;= sizeBefore) break;   // 不再变小就停
+}
+mangle(ast);
+print(ast);</code></pre></div>
+<p>两个工程要点：</p>
+<ol>
+<li><strong>收敛条件用「体积不再下降」比「结构不再变化」更实用</strong>：前者直接对应目标函数，后者要写等价比对。</li>
+<li><strong>必须设上限</strong>：有些变换会来回震荡（A 简化成 B，B 又简化回 A），没有上限会死循环。</li>
+</ol>
+<h2 id="七-怎么衡量效果">七、怎么衡量效果</h2>
+<div class="code-block"><div class="code-lang">bash</div><pre><code class="language-bash"># 原始
+wc -c dist/app.js
+# 压缩后
+wc -c dist/app.min.js
+# 传输体积
+gzip -c dist/app.min.js | wc -c
+brotli -c dist/app.min.js | wc -c</code></pre></div>
+<p>经验值：</p>
+<ul>
+<li><strong>minify 通常减 40%–60%</strong>（取决于代码风格与注释量）；</li>
+<li><strong>gzip 在 minify 基础上再减 60%–70%</strong>；</li>
+<li><strong>brotli 比 gzip 再小 10%–20%</strong>。</li>
+</ul>
+<p>一个反直觉的结论：<strong>改名对 gzip 依然有效</strong>。因为 gzip 靠「重复串」压缩，短名让同一变量的出现更一致，重复模式更容易命中；而长名会引入更多样的字节序列。所以「mangle 只对未压缩体积有用」是错的。</p>
+<h2 id="八-正确性怎么保证">八、正确性怎么保证</h2>
+<p>压缩器是最容易「悄悄改坏语义」的环节，工程上有三道防线：</p>
+<ol>
+<li><strong>对拍测试</strong>：同一份输入，压缩前后各跑一遍测试套件，比较行为。</li>
+<li><strong>幂等性</strong>：<code class="inline">minify(minify(x))</code> 应当稳定，不应当越压越小或反复变化。</li>
+<li><strong>差分模糊测试</strong>：随机生成 AST，比较「解释执行结果」与「压缩后解释执行结果」。</li>
+</ol>
+<p>terser、esbuild 都维护着大规模的 fixture 与 fuzz 流程。这也是为什么「自己写个正则删空格」的压缩器永远不能用在生产——它没有这三道防线。</p>
+<h2 id="九-编译器组收尾">九、编译器组收尾</h2>
+<p>到这里，编译器这条线走完了：</p>
+<div class="table-wrap"><table><thead><tr><th>篇</th><th>阶段</th><th>核心问题</th></tr></thead><tbody><tr><td>C1</td><td>解析</td><td>字符怎么变成树</td></tr><tr><td>C2</td><td>遍历</td><td>树怎么走、怎么改</td></tr><tr><td>C3</td><td>语义</td><td>名字属于谁</td></tr><tr><td>C4</td><td>生成</td><td>树怎么变回文本、怎么映射回去</td></tr><tr><td>C5</td><td>优化</td><td>怎么在不改语义的前提下变小</td></tr></tbody></table></div>
+<p>接下来 E1/E2 与 O1/O2 回到具体实现：<strong>esbuild 怎么把这五步做成两阶段流水线</strong>，以及<strong>Oxc 怎么用 Rust 重写这套算法</strong>。你会发现，读完这五篇再看它们，源码里的很多「奇怪设计」都变得理所当然。</p><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · 迷你编译器实验室：一份代码走完五个阶段</h2><a class="demo-open" href="../demos/17-compiler-lab.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/17-compiler-lab.html" title="迷你编译器实验室：一份代码走完五个阶段" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <a class="prev" href="../deep-dive/c4-codegen-sourcemap.html">← C4 · 代码生成与 Source Map 算法：从 AST 回到文本</a>
+    <a class="next" href="../deep-dive/01-esbuild-architecture.html">01 · esbuild：设计原则与两阶段流水线 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

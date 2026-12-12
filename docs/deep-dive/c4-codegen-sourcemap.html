@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="把树打回文本，看起来是最没技术含量的一步，实际上有两个硬约束：输出必须和输入语义完全一致（括号、分号、换行都能改变语义），并且要能映射回原始位置（否则调试器、错误堆栈全废）。前者靠优先级表与结合性判断，后者靠一套增量编码 + VLQ。这篇把两边都写成可运行的代码。">
+<title>C4 · 代码生成与 Source Map 算法：从 AST 回到文本 · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / <a href="../deep-dive/index.html#deep-dive-compiler">编译器 · Compiler</a> / C4 · 代码生成与 Source Map 算法：从 AST 回到文本</div>
+  <div class="article-head">
+    <span class="badge purple">编译器</span>
+    <h1>C4 · 代码生成与 Source Map 算法：从 AST 回到文本</h1>
+    <p class="digest">把树打回文本，看起来是最没技术含量的一步，实际上有两个硬约束：输出必须和输入语义完全一致（括号、分号、换行都能改变语义），并且要能映射回原始位置（否则调试器、错误堆栈全废）。前者靠优先级表与结合性判断，后者靠一套增量编码 + VLQ。这篇把两边都写成可运行的代码。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#一-printer-的基本形态">一、printer 的基本形态</a><a href="#二-括号-不是-看着需要就加">二、括号：不是「看着需要就加」</a><a href="#2-1-优先级表">2.1 优先级表</a><a href="#2-2-判定-三个输入">2.2 判定：三个输入</a><a href="#2-3-括号还取决于-位置">2.3 括号还取决于「位置」</a><a href="#三-asi-换行也是语法">三、ASI：换行也是语法</a><a href="#四-输出缓冲-别小看字符串拼接">四、输出缓冲：别小看字符串拼接</a><a href="#五-source-map-结构先讲清">五、Source Map：结构先讲清</a><a href="#六-vlq-把整数编码成-base64">六、VLQ：把整数编码成 Base64</a><a href="#6-1-编码规则">6.1 编码规则</a><a href="#6-2-手算一个例子">6.2 手算一个例子</a><a href="#6-3-完整编码器">6.3 完整编码器</a><a href="#七-拼接与合并">七、拼接与合并</a><a href="#八-精度与常见错误">八、精度与常见错误</a><a href="#8-1-列是按-utf-16-code-unit-算的">8.1 列是按 UTF-16 code unit 算的</a><a href="#8-2-映射粒度">8.2 映射粒度</a><a href="#8-3-验证方法">8.3 验证方法</a><a href="#九-小结">九、小结</a></aside>
+    <article class="markdown"><h1 id="c4-代码生成与-source-map-算法-从-ast-回到文本">C4 · 代码生成与 Source Map 算法：从 AST 回到文本</h1>
+<p>AST 在手，最后一步是<strong>打印</strong>。很多人以为这一步就是字符串拼接，实际上它同时承担两个正确性责任：</p>
+<ol>
+<li><strong>语义等价</strong>：同一棵树，打印出来的代码必须和原来跑起来一样。括号少一个、换行多一个，语义就可能变。</li>
+<li><strong>位置可追溯</strong>：产物里的每个位置都要能映射回源码，否则 source map 失效，线上报错只剩一行压缩后的乱码。</li>
+</ol>
+<h2 id="一-printer-的基本形态">一、printer 的基本形态</h2>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">class Printer {
+  out: string[] = [];
+  mappings: Mapping[] = [];
+
+  print(node, ctx: Ctx) {
+    const fn = this[node.type];       // 每种节点一个方法
+    fn.call(this, node, ctx);
+  }
+
+  write(s: string, node?: Node) {
+    this.out.push(s);
+    if (node) this.mark(node);        // 记录「这段输出来自哪个节点」
+    this.column += s.length;
+  }
+}</code></pre></div>
+<p>两个状态必须一直维护：<strong>当前列号</strong>（给 source map 用）与<strong>当前行的起始偏移</strong>（换行时重置列号）。这两个值一旦算错，映射就整体偏移。</p>
+<h2 id="二-括号-不是-看着需要就加">二、括号：不是「看着需要就加」</h2>
+<p>括号的唯一作用是改变结合方式。判定规则可以写成一句话：</p>
+<blockquote>子表达式的优先级低于父表达式要求的优先级时，加括号；优先级相同但结合方向冲突时，也加括号。</blockquote>
+<h3 id="2-1-优先级表">2.1 优先级表</h3>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const PREC = {
+  Sequence: 1, Assignment: 2, Conditional: 3,
+  LogicalOr: 4, LogicalAnd: 5, BitOr: 6, BitXor: 7, BitAnd: 8,
+  Equality: 9, Relational: 10, Shift: 11,
+  Additive: 12, Multiplicative: 13, Exponent: 14,
+  Unary: 15, Update: 16, Call: 17, Member: 18, Primary: 19,
+};</code></pre></div>
+<h3 id="2-2-判定-三个输入">2.2 判定：三个输入</h3>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">function needsParens(child: Expr, parentPrec: number, side: "left" | "right", parentOp?: string) {
+  const cp = PREC[child.type] ?? PREC.Primary;
+
+  // 1) 优先级更低 → 必须括号
+  if (cp &lt; parentPrec) return true;
+
+  // 2) 优先级相同 → 看结合性
+  if (cp === parentPrec) {
+    // 左结合运算符：右侧同优先级要括号，左侧不用
+    // a - (b - c)  ≠  (a - b) - c
+    if (side === "right") return true;
+  }
+
+  // 3) 特例：一元与幂
+  // (-a) ** b 合法，-a ** b 是语法错误
+  if (parentOp === "**" &amp;&amp; side === "left" &amp;&amp; child.type === "UnaryExpression") return true;
+
+  return false;
+}</code></pre></div>
+<p>几个必须记在脑子里的例子：</p>
+<div class="table-wrap"><table><thead><tr><th>原始</th><th>不加括号的输出</th><th>结果</th></tr></thead><tbody><tr><td><code class="inline">(a + b) * c</code></td><td><code class="inline">a + b * c</code></td><td>错，语义变了</td></tr><tr><td><code class="inline">a - (b - c)</code></td><td><code class="inline">a - b - c</code></td><td>错，右结合被破坏</td></tr><tr><td><code class="inline">(a, b)</code> 作为参数</td><td><code class="inline">f(a, b)</code></td><td>错，变成两个参数</td></tr><tr><td><code class="inline">(a = b) + c</code></td><td><code class="inline">a = b + c</code></td><td>错，赋值优先级低</td></tr><tr><td><code class="inline">(-a) ** b</code></td><td><code class="inline">-a ** b</code></td><td>语法错误</td></tr><tr><td>`(a</td><td></td><td>b) &amp;&amp; c`</td><td>`a</td><td></td><td>b &amp;&amp; c`</td><td>错</td></tr></tbody></table></div>
+<h3 id="2-3-括号还取决于-位置">2.3 括号还取决于「位置」</h3>
+<p>同样是 <code class="inline">Assignment</code>，出现在<strong>语句开头</strong>时要额外加括号：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">({ a } = obj);    // 语句开头不能是 {
+(function () {})(); // 语句开头不能是 function</code></pre></div>
+<p>这类规则不属于优先级，属于<strong>语句边界</strong>。所以 printer 的上下文里要带一个 <code class="inline">stmtStart</code> 标志，或者在 <code class="inline">ExpressionStatement</code> 打印时检查首字符。</p>
+<h2 id="三-asi-换行也是语法">三、ASI：换行也是语法</h2>
+<p>JS 的分号插入规则（ASI）意味着<strong>换行位置会改变语义</strong>：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">return
+  { a: 1 }        // 实际是 return; 然后一个块
+
+a
+++b               // 实际是 a; ++b
+
+x = y
+(function(){})()  // 实际是 x = y(...)，不是两条语句</code></pre></div>
+<p>压缩器通常采取最简单策略：<strong>不换行</strong>（整文件一行）。这样既避免 ASI 问题，又省掉换行符的字节。但如果为了可读性或调试要换行，printer 必须检查下一行的首字符：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const RISKY_START = new Set(["(", "[", "`", "+", "-", "/", "*"]);
+
+function safeNewline(next: string) {
+  if (RISKY_START.has(next[0])) {
+    // 要么补分号，要么不换行
+    write(";");
+  }
+  write("\n");
+}</code></pre></div>
+<p>反过来，<code class="inline">return</code> / <code class="inline">throw</code> / <code class="inline">yield</code> / <code class="inline">break</code> / <code class="inline">continue</code> 后面的换行是<strong>语义断点</strong>，printer 在这些关键字后不能随意换行。</p>
+<h2 id="四-输出缓冲-别小看字符串拼接">四、输出缓冲：别小看字符串拼接</h2>
+<p>朴素实现是 <code class="inline">out += str</code>，在 V8 里会不断创建新字符串。成熟 printer 的做法有两种：</p>
+<ol>
+<li><strong>数组 + join</strong>：把片段 push 进数组，最后一次 join。内存翻倍，但只做一次大拷贝。</li>
+<li><strong>预分配 + 写指针</strong>：先估算大小，分配一块 <code class="inline">Uint8Array</code>，用偏移写。esbuild 的 printer 走这条路（Go 的 <code class="inline">[]byte</code> append 也类似）。</li>
+</ol>
+<p>第三种是<strong>并行打印</strong>：每个 chunk 独立打印成字符串，最后按顺序拼接。esbuild 就是这么干的（见 E2），代价是要处理「chunk 之间的交叉引用」与文件名 hash 的确定性。</p>
+<p>还有个细节：<strong>缩进与换行会显著影响 gzip 效果</strong>。压缩产物通常不缩进，因为重复的缩进空格对压缩器来说是额外熵；但适度换行有时反而让 gzip 更容易找到重复模式。这类判断只能靠实测，不能靠直觉。</p>
+<h2 id="五-source-map-结构先讲清">五、Source Map：结构先讲清</h2>
+<p>一个 v3 source map 长这样：</p>
+<div class="code-block"><div class="code-lang">json</div><pre><code class="language-json">{
+  "version": 3,
+  "file": "bundle.js",
+  "sources": ["../src/a.js", "../src/b.js"],
+  "sourcesContent": ["...", "..."],
+  "names": ["foo", "bar"],
+  "mappings": "AAAA,SAASA;..."
+}</code></pre></div>
+<p>字段含义：</p>
+<div class="table-wrap"><table><thead><tr><th>字段</th><th>含义</th></tr></thead><tbody><tr><td><code class="inline">sources</code></td><td>原始文件列表，索引即下文用到的 srcIdx</td></tr><tr><td><code class="inline">sourcesContent</code></td><td>原始内容，便于调试器直接展示</td></tr><tr><td><code class="inline">names</code></td><td>标识符表，可选，用于「这个位置对应哪个变量名」</td></tr><tr><td><code class="inline">mappings</code></td><td>核心，按行、按段的增量编码</td></tr></tbody></table></div>
+<p><code class="inline">mappings</code> 的语法只有三个符号：</p>
+<ul>
+<li><code class="inline">;</code>：换到下一生成行</li>
+<li><code class="inline">,</code>：同一行内的下一段</li>
+<li>Base64 字符串：一段映射</li>
+</ul>
+<p>每一段的字段顺序固定：</p>
+<div class="code-block"><pre><code>[生成列, 源文件索引, 源行, 源列, 名字索引]</code></pre></div>
+<p><strong>除了第一个字段，其余都是「相对于上一段」的增量</strong>；<code class="inline">生成列</code> 在换行时重置为 0，其余三个跨行累积。</p>
+<h2 id="六-vlq-把整数编码成-base64">六、VLQ：把整数编码成 Base64</h2>
+<h3 id="6-1-编码规则">6.1 编码规则</h3>
+<p>VLQ（Variable Length Quantity）用 5 位一组表示一个整数：</p>
+<ul>
+<li>低 4 位 + 1 位「继续标志」</li>
+<li>把符号位放在<strong>最低位</strong>：正数 <code class="inline">n &lt;&lt; 1</code>，负数 <code class="inline">(-n &lt;&lt; 1) | 1</code></li>
+</ul>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+function encodeVlq(value) {
+  let vlq = value &lt; 0 ? ((-value) &lt;&lt; 1) | 1 : value &lt;&lt; 1;
+  let out = "";
+  do {
+    let digit = vlq &amp; 31;        // 取低 5 位
+    vlq &gt;&gt;&gt;= 5;                  // 剩下的高位
+    if (vlq &gt; 0) digit |= 32;    // 还有后续 → 置继续位
+    out += B64[digit];
+  } while (vlq &gt; 0);
+  return out;
+}
+
+function decodeVlq(str, pos) {
+  let result = 0, shift = 0, digit;
+  do {
+    digit = B64.indexOf(str[pos++]);
+    result += (digit &amp; 31) &lt;&lt; shift;
+    shift += 5;
+  } while (digit &amp; 32);
+  const negative = result &amp; 1;
+  result &gt;&gt;&gt;= 1;
+  return { value: negative ? -result : result, pos };
+}</code></pre></div>
+<h3 id="6-2-手算一个例子">6.2 手算一个例子</h3>
+<p>生成列从 0 开始，第一段在列 0，映射到源文件 0、行 0、列 0：</p>
+<div class="code-block"><pre><code>[0, 0, 0, 0] → 编码 0,0,0,0 → 每个 0 编码为 "A" → "AAAA"</code></pre></div>
+<p>这就是几乎所有 source map 都以 <code class="inline">AAAA</code> 开头的原因：第一段永远是原点。</p>
+<p>如果下一段在生成列 5、源列 3（其余不变）：</p>
+<div class="code-block"><pre><code>[+5, 0, 0, +3] → "K" "A" "A" "G" → "K A A G"</code></pre></div>
+<p>（<code class="inline">5 &lt;&lt; 1 = 10</code> → <code class="inline">K</code>；<code class="inline">3 &lt;&lt; 1 = 6</code> → <code class="inline">G</code>。）</p>
+<h3 id="6-3-完整编码器">6.3 完整编码器</h3>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">function encodeMappings(segments /* 每行一个数组 */) {
+  let prevSrc = 0, prevLine = 0, prevCol = 0, prevName = 0;
+  const lines = [];
+
+  for (const line of segments) {
+    let prevGenCol = 0;
+    const parts = [];
+    for (const seg of line) {
+      let s = encodeVlq(seg.genCol - prevGenCol);
+      prevGenCol = seg.genCol;
+
+      if (seg.src !== undefined) {
+        s += encodeVlq(seg.src - prevSrc);   prevSrc = seg.src;
+        s += encodeVlq(seg.line - prevLine); prevLine = seg.line;
+        s += encodeVlq(seg.col - prevCol);   prevCol = seg.col;
+        if (seg.name !== undefined) {
+          s += encodeVlq(seg.name - prevName);
+          prevName = seg.name;
+        }
+      }
+      parts.push(s);
+    }
+    lines.push(parts.join(","));
+  }
+  return lines.join(";");
+}</code></pre></div>
+<p>注意：<code class="inline">prevGenCol</code> 每行重置，<code class="inline">prevSrc/prevLine/prevCol/prevName</code> 跨行保留。这是最容易写错的地方——写成全部重置，映射会全乱。</p>
+<h2 id="七-拼接与合并">七、拼接与合并</h2>
+<p>打包器把多个模块拼进一个文件时，每段产物的 source map 都要做偏移修正：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">function offsetMappings(map, lineOffset, colOffset) {
+  // 第一行：生成列加上 colOffset
+  // 后续行：生成列不变，但行号整体加 lineOffset
+  // 同时把所有生成行号 + lineOffset
+}</code></pre></div>
+<p>三个细节：</p>
+<ol>
+<li><strong>只有第一行需要列偏移</strong>，因为后续行都是从列 0 开始的完整行。</li>
+<li><strong><code class="inline">sources</code> / <code class="inline">names</code> 要重映射</strong>：每个子 map 的索引是局部的，合并后要建立「子索引 → 全局索引」的映射表，避免重复项。</li>
+<li><strong><code class="inline">sourcesContent</code> 按新索引对齐</strong>，否则调试器打开的是错的文件内容。</li>
+</ol>
+<p>Rollup / Rolldown 的 <code class="inline">sourcemapChain</code> 做的就是这件事：每个 transform 产出一层 map，最后把整条链「compose」成一个 map。链式 compose 的算法本质是<strong>函数复合</strong>——先通过 A 的映射找到 B 的位置，再通过 B 的映射找到源位置。</p>
+<h2 id="八-精度与常见错误">八、精度与常见错误</h2>
+<h3 id="8-1-列是按-utf-16-code-unit-算的">8.1 列是按 UTF-16 code unit 算的</h3>
+<p>source map 的列号单位是 <strong>UTF-16 码元</strong>，不是字节，也不是 Unicode 码点。一个 emoji 占两个码元：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">"😀".length === 2   // 所以它之后的列号要 +2</code></pre></div>
+<p>这一点在 Rust / Go 实现里最容易踩坑，因为它们的字符串默认按字节或按码点遍历。</p>
+<h3 id="8-2-映射粒度">8.2 映射粒度</h3>
+<ul>
+<li><strong>语句级</strong>：每行一个映射，map 小，但断点只能停在行首。</li>
+<li><strong>token 级</strong>：每个标识符/字面量一个映射，map 大，但断点精确、错误堆栈能指向具体列。</li>
+<li><strong>节点级</strong>：折中，每个 AST 节点起点一个映射，是多数工具的选择。</li>
+</ul>
+<p>esbuild 默认输出映射到 token 级别；terser 会保留更细的映射以便混淆后仍能定位。</p>
+<h3 id="8-3-验证方法">8.3 验证方法</h3>
+<p>写完 encoder，用 decoder 反向解析一遍，检查每个映射能还原出原始 <code class="inline">(line, col)</code>。再加一个「随机生成 1000 个映射、编码后解码、比对」的测试，基本能保证不出错。这类算法不需要聪明，需要的是穷举验证。</p>
+<h2 id="九-小结">九、小结</h2>
+<p>代码生成这一层，真正难的不是「怎么把节点打出来」，而是两个「一致性」：</p>
+<ul>
+<li><strong>语义一致性</strong>：括号、分号、换行，每一处都在防止语义漂移；</li>
+<li><strong>位置一致性</strong>：列号、行号、增量，每一处都要求增量基准不串。</li>
+</ul>
+<p>这也解释了一个现象：手写 printer 的 bug 往往不是崩溃，而是<strong>跑起来结果不对</strong>，且只在特定嵌套下复现。所以要靠大量 case 对拍（原代码 vs 打印后再解析的代码，比较 AST 等价）。</p>
+<p>下一篇是编译器组的最后一站：在保证语义一致的前提下，<strong>怎么把输出压到最小</strong>。</p><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · 迷你编译器实验室：一份代码走完五个阶段</h2><a class="demo-open" href="../demos/17-compiler-lab.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/17-compiler-lab.html" title="迷你编译器实验室：一份代码走完五个阶段" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <a class="prev" href="../deep-dive/c3-scope-analysis.html">← C3 · 作用域与符号解析算法：binding、引用与重命名安全</a>
+    <a class="next" href="../deep-dive/c5-minify.html">C5 · 压缩算法：副作用判定、常量折叠与符号混淆 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

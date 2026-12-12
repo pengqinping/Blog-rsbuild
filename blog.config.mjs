@@ -65,7 +65,7 @@ export default {
       navLabel: "工具深挖",
       subtitle: "每个工具都包含架构设计与源码级解析",
       intro:
-        "本卷按构建栈的三层角色分为三组：编译器负责把源码转换与优化（esbuild、Oxc），打包器负责模块图与产物拼装（Rollup、Rolldown、Webpack），构建工具负责把前两者封装成开箱即用的整机（Vite、Rsbuild）。每篇都包含架构设计与源码级解析：Oxc 讲透 parser / semantic / transformer / minifier，Rolldown 讲透 scan / link / generate。原有 Rsbuild 入门与源码文章归入「构建工具」组，编号 R / S 表示原入门 / 原源码系列。",
+        "本卷按构建栈的三层角色分为三组：编译器负责把源码转换与优化（esbuild、Oxc，以及五篇与工具无关的通用算法），打包器负责模块图与产物拼装（Rollup、Rolldown、Webpack），构建工具负责把前两者封装成开箱即用的整机（Vite、Rsbuild）。编译器组先读 C1–C5 建立算法底座——分词与语法分析、AST 遍历与改写、作用域与符号解析、代码生成与 Source Map、压缩与混淆——再看 esbuild 的两阶段流水线与 Oxc 的 arena AST；Oxc 讲透 parser / semantic / transformer / minifier，Rolldown 讲透 scan / link / generate。原有 Rsbuild 入门与源码文章归入「构建工具」组，编号 R / S 表示原入门 / 原源码系列。",
       dir: "content/deep-dive",
       badge: { type: "fixed", text: "源码", style: "dark" },
       tocLevels: [2, 3],
@@ -78,7 +78,7 @@ export default {
           title: "编译器 · Compiler",
           subtitle: "把源码解析、转换、压缩成另一种形态，是构建栈的底座",
           intro:
-            "这一组讲「代码如何被编译」。esbuild 用 Go 与两遍 parser 把编译做到极快，Oxc 用 Rust 的 arena AST 与索引化符号表重建整套编译工具箱。它们不负责拼装最终产物，却是上层 bundler 与 build tool 的性能引擎。",
+            "这一组讲「代码如何被编译」，分两段读。前五篇（C1–C5）抽掉具体工具，只讲编译器这类程序的通用算法：分词与语法分析、AST 遍历与改写、作用域与符号解析、代码生成与 Source Map、压缩与混淆。后四篇（E1/E2、O1/O2）看 esbuild 与 Oxc 如何用 Go 和 Rust 把这套算法工程化：esbuild 走两遍 parser 与两阶段流水线，Oxc 用 arena AST 与索引化符号表重建整条编译链。先读算法，再看实现，源码里的很多设计会变得理所当然。",
           badge: { type: "fixed", text: "编译器", style: "purple" },
         },
         {

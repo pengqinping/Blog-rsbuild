@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="遍历能走到每个节点，但走不到「语义」。compiler 真正需要知道的是：这个 `x` 是哪个声明、这个声明被谁引用、改名会不会冲突。这就是作用域分析。它看着简单，实则布满 JS 特有的坑：var 提升、TDZ、Annex B、eval、with、catch 参数。这篇把算法拆成可实现的步骤，并给出两套数据结构的取舍。">
+<title>C3 · 作用域与符号解析算法：binding、引用与重命名安全 · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / <a href="../deep-dive/index.html#deep-dive-compiler">编译器 · Compiler</a> / C3 · 作用域与符号解析算法：binding、引用与重命名安全</div>
+  <div class="article-head">
+    <span class="badge purple">编译器</span>
+    <h1>C3 · 作用域与符号解析算法：binding、引用与重命名安全</h1>
+    <p class="digest">遍历能走到每个节点，但走不到「语义」。compiler 真正需要知道的是：这个 `x` 是哪个声明、这个声明被谁引用、改名会不会冲突。这就是作用域分析。它看着简单，实则布满 JS 特有的坑：var 提升、TDZ、Annex B、eval、with、catch 参数。这篇把算法拆成可实现的步骤，并给出两套数据结构的取舍。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#一-作用域的层次">一、作用域的层次</a><a href="#二-提升-声明位置与可见范围是两件事">二、提升：声明位置与可见范围是两件事</a><a href="#三-两阶段-先建树-再连引用">三、两阶段：先建树，再连引用</a><a href="#3-1-为什么不能一遍">3.1 为什么不能一遍</a><a href="#3-2-第一遍-建作用域树-登记声明">3.2 第一遍：建作用域树 + 登记声明</a><a href="#3-3-第二遍-解析引用">3.3 第二遍：解析引用</a><a href="#3-4-顺序问题-函数声明与变量">3.4 顺序问题：函数声明与变量</a><a href="#四-闭包捕获-为什么它决定改名安全">四、闭包捕获：为什么它决定改名安全</a><a href="#五-两套数据结构-对象链-vs-索引">五、两套数据结构：对象链 vs 索引</a><a href="#5-1-babel-风格-对象链-map">5.1 Babel 风格：对象链 + Map</a><a href="#5-2-oxc-风格-数组-id">5.2 Oxc 风格：数组 + ID</a><a href="#5-3-复杂度对比">5.3 复杂度对比</a><a href="#六-边界情况-静态分析的敌人">六、边界情况：静态分析的敌人</a><a href="#6-1-eval">6.1 eval</a><a href="#6-2-with">6.2 with</a><a href="#6-3-其他容易漏的点">6.3 其他容易漏的点</a><a href="#七-改名算法-为-c5-铺垫">七、改名算法（为 C5 铺垫）</a><a href="#八-小结-这一层给后面提供了什么">八、小结：这一层给后面提供了什么</a></aside>
+    <article class="markdown"><h1 id="c3-作用域与符号解析算法-binding-引用与重命名安全">C3 · 作用域与符号解析算法：binding、引用与重命名安全</h1>
+<p>C2 解决「怎么走」。但遍历本身只知道节点类型，不知道语义。真正让编译器能改名、能做 tree shaking、能判断死代码的，是<strong>作用域与符号信息</strong>。</p>
+<p>一句话概括这一层要回答的三个问题：</p>
+<ol>
+<li>这个标识符<strong>声明</strong>在哪里？</li>
+<li>这个引用<strong>指向</strong>哪个声明？</li>
+<li>如果我要改它的名字，<strong>会不会撞车</strong>？</li>
+</ol>
+<h2 id="一-作用域的层次">一、作用域的层次</h2>
+<p>JS 的作用域由语法结构决定，可以把它们分成「绑定 var 的」和「绑定 let/const 的」两类：</p>
+<div class="table-wrap"><table><thead><tr><th>作用域</th><th>产生者</th><th>能绑定 var</th><th>能绑定 let/const</th></tr></thead><tbody><tr><td>Global</td><td>模块顶层 / 脚本</td><td>是</td><td>是</td></tr><tr><td>Function</td><td>函数声明、函数表达式、箭头函数</td><td>是</td><td>是</td></tr><tr><td>Block</td><td><code class="inline">{}</code>、<code class="inline">if</code>、<code class="inline">for</code>、<code class="inline">switch</code></td><td>否（提升到外层函数）</td><td>是</td></tr><tr><td>Catch</td><td><code class="inline">catch (e)</code></td><td>否</td><td>是（参数）</td></tr><tr><td>Class</td><td><code class="inline">class {}</code></td><td>否</td><td>是（类名、静态块）</td></tr><tr><td>With</td><td><code class="inline">with (obj)</code></td><td>是（且不可静态分析）</td><td>是</td></tr></tbody></table></div>
+<p>关键差异只有一条：<strong><code class="inline">var</code> 和函数声明会提升到最近的函数作用域，<code class="inline">let</code>/<code class="inline">const</code>/<code class="inline">class</code> 留在最近的块作用域</strong>。</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">function f() {
+  if (true) {
+    var a = 1;      // 提升到 f
+    let b = 2;      // 留在 if 块
+  }
+  console.log(a);   // 1
+  console.log(b);   // ReferenceError
+}</code></pre></div>
+<h2 id="二-提升-声明位置与可见范围是两件事">二、提升：声明位置与可见范围是两件事</h2>
+<p>静态分析里最容易搞混的一点：<strong>提升改变的是「绑定登记的位置」，不是「代码执行的位置」</strong>。</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">f();                 // 能调用：函数声明整体提升
+function f() {}
+
+console.log(x);      // undefined：var 声明提升，赋值没提升
+var x = 1;
+
+console.log(y);      // ReferenceError：TDZ
+let y = 1;</code></pre></div>
+<p>对应到算法上：</p>
+<ul>
+<li><code class="inline">var x = 1</code> 在<strong>进入函数作用域时</strong>就登记 <code class="inline">x</code>，初始值 <code class="inline">undefined</code>；</li>
+<li><code class="inline">function f(){}</code> 在进入作用域时登记并<strong>立即初始化</strong>；</li>
+<li><code class="inline">let y = 1</code> 在进入块作用域时登记 <code class="inline">y</code>，但状态是「未初始化」，只有执行到声明语句才转为「已初始化」。</li>
+</ul>
+<p>所以一个 binding 至少要有两个状态位：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">type Binding = {
+  name: string;
+  kind: "var" | "let" | "const" | "function" | "class" | "param" | "import";
+  scope: Scope;
+  // 静态分析关心的是「是否在声明前被引用」
+  declarationPos: number;
+  references: Reference[];
+  captured: boolean;      // 是否被内层函数引用
+  exported: boolean;
+};</code></pre></div>
+<p>TDZ 本身是运行期语义，静态分析不需要精确模拟执行顺序，它只需要知道：<strong>引用的位置在声明位置之前，且 binding 是 let/const/class，就是一个 TDZ 风险</strong>。压缩器据此决定能不能把声明合并或移动。</p>
+<h2 id="三-两阶段-先建树-再连引用">三、两阶段：先建树，再连引用</h2>
+<h3 id="3-1-为什么不能一遍">3.1 为什么不能一遍</h3>
+<p>直觉上，遍历时遇到声明就登记、遇到引用就查找，似乎够了。但 JS 允许先用后声明：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">function f() {
+  return g();          // 引用在前
+  function g() { ... } // 声明在后
+}</code></pre></div>
+<p>一遍扫描到 <code class="inline">g()</code> 时，<code class="inline">g</code> 还没登记。可以有两种处理：</p>
+<ul>
+<li><strong>回填</strong>：先记成 unresolved，离开作用域时再统一解析；</li>
+<li><strong>两遍</strong>：第一遍只收集声明建树，第二遍解析引用。</li>
+</ul>
+<p>工程上两种都会用，但<strong>两遍更常见</strong>，因为它让「声明表」在解析引用时已经完整，逻辑简单、也方便并行。</p>
+<h3 id="3-2-第一遍-建作用域树-登记声明">3.2 第一遍：建作用域树 + 登记声明</h3>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">class ScopeBuilder {
+  cur: Scope;
+  stack: Scope[] = [];
+
+  push(kind) {
+    const s = new Scope(kind, this.cur);
+    this.cur.children.push(s);
+    this.stack.push(this.cur);
+    this.cur = s;
+  }
+  pop() { this.cur = this.stack.pop(); }
+
+  declare(name, kind) {
+    // var / function 提升到最近的 function/global
+    let target = this.cur;
+    if (kind === "var" || kind === "function") {
+      while (target.kind === "block" || target.kind === "catch") target = target.parent;
+    }
+    // 重复声明处理：var 可以重复，let 不能
+    const prev = target.bindings.get(name);
+    if (prev &amp;&amp; kind !== "var" &amp;&amp; prev.kind !== "var") {
+      this.errors.push(duplicate(name));
+    }
+    target.bindings.set(name, { name, kind, scope: target, references: [] });
+  }
+}</code></pre></div>
+<p>遍历时按节点类型决定 push/pop 的时机：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">Program:            push("global") ... pop()
+FunctionDeclaration: declare(id, "function"); push("function"); params.forEach(declareParam); body; pop()
+BlockStatement:     push("block") ... pop()
+VariableDeclaration: kind === "var" ? 提升 : declare 在当前块
+CatchClause:        push("catch"); declare(param, "catch"); ...</code></pre></div>
+<p>注意 <code class="inline">FunctionDeclaration</code> 的处理顺序：<strong>先在外层声明函数名，再进入函数作用域处理参数</strong>。顺序反了，递归函数就找不到自己。</p>
+<h3 id="3-3-第二遍-解析引用">3.3 第二遍：解析引用</h3>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">function resolve(scope, name) {
+  for (let s = scope; s; s = s.parent) {
+    const b = s.bindings.get(name);
+    if (b) return b;
+  }
+  return null;   // 全局未声明：可能是 window 属性
+}</code></pre></div>
+<p>每解析成功一次，就双向记录：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">b.references.push(ref);
+ref.binding = b;</code></pre></div>
+<p>如果引用发生在内层函数、binding 在外层函数，就标记 <code class="inline">b.captured = true</code>——这是闭包捕获，直接影响后面的改名策略。</p>
+<h3 id="3-4-顺序问题-函数声明与变量">3.4 顺序问题：函数声明与变量</h3>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">var a = 1;
+function a() {}</code></pre></div>
+<p>按规范，<code class="inline">var</code> 只声明不覆盖已有函数声明；但 <code class="inline">var a = 1</code> 的赋值会覆盖。静态分析不必精确到值，但<strong>登记时不能因为「已存在」就丢掉其中一个</strong>。这就是 Annex B 相关的那堆边角规则存在的原因——工程实现里通常选择「宽松处理 + 只报确定错误」，避免误报。</p>
+<h2 id="四-闭包捕获-为什么它决定改名安全">四、闭包捕获：为什么它决定改名安全</h2>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">function outer() {
+  let x = 1;
+  return () =&gt; x;   // x 被捕获
+}</code></pre></div>
+<p><code class="inline">x</code> 被内层箭头函数引用，编译后这个引用要能访问到外层变量。如果压缩器把 <code class="inline">x</code> 改名成 <code class="inline">a</code>，内层引用的那个 <code class="inline">a</code> 必须同步改——这没问题，因为引用已经指向 binding。</p>
+<p>真正的问题是<strong>不能把外层变量改名成内层已经在用的名字</strong>：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">function outer() {
+  let longName = 1;
+  return function inner() {
+    let a = 2;          // 内层已有 a
+    return longName + a;
+  };
+}</code></pre></div>
+<p>如果只按「当前作用域里没被占用」来选名字，<code class="inline">longName</code> 可能被改成 <code class="inline">a</code>，而 <code class="inline">a</code> 在内层已存在，内层的 <code class="inline">a</code> 就会遮蔽外层的 <code class="inline">a</code>，<code class="inline">longName + a</code> 的语义被破坏。</p>
+<p>所以改名算法的约束是：</p>
+<blockquote>一个新名字，必须在「该 binding 可见的所有作用域」里都不冲突，而不只是它自己那一层。</blockquote>
+<p>这通常通过两层检查实现：向上查所有祖先作用域里有没有同名，向下查所有被捕获的子作用域里有没有同名。</p>
+<h2 id="五-两套数据结构-对象链-vs-索引">五、两套数据结构：对象链 vs 索引</h2>
+<h3 id="5-1-babel-风格-对象链-map">5.1 Babel 风格：对象链 + Map</h3>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">class Scope {
+  parent: Scope | null;
+  bindings: Map&lt;string, Binding&gt;;
+  children: Scope[];
+}</code></pre></div>
+<ul>
+<li>查找：沿 <code class="inline">parent</code> 逐层查 Map，复杂度 O(深度)。</li>
+<li>优点：插入即用，插件里 <code class="inline">path.scope.getBinding(name)</code> 很顺手。</li>
+<li>缺点：对象分散、缓存差；深作用域链上查找会拖慢。</li>
+</ul>
+<h3 id="5-2-oxc-风格-数组-id">5.2 Oxc 风格：数组 + ID</h3>
+<p>O2 里已经看过 <code class="inline">Scoping</code> 的结构，这里补上算法视角：</p>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">struct Scoping {
+  scopes: Vec&lt;Scope&gt;,          // ScopeId -&gt; Scope
+  symbols: Vec&lt;Symbol&gt;,        // SymbolId -&gt; Symbol
+  references: Vec&lt;Reference&gt;,  // ReferenceId -&gt; Reference
+  // 关键：scope 上挂「本层声明了哪些名字」
+  // bindings: HashMap&lt;Atom, SymbolId&gt; 或排序数组
+}</code></pre></div>
+<ul>
+<li>查找：<code class="inline">scope_id</code> 上查 <code class="inline">bindings</code>，命中即得 <code class="inline">SymbolId</code>；跨层仍要沿 parent 走，但每一步都是数组索引，缓存友好。</li>
+<li>额外收益：引用是<strong>扁平数组</strong>，可以并行扫描、可以位图标记「被使用过」。</li>
+<li>代价：改结构要重建索引，<code class="inline">parent_id</code> 需要额外维护。</li>
+</ul>
+<h3 id="5-3-复杂度对比">5.3 复杂度对比</h3>
+<div class="table-wrap"><table><thead><tr><th>操作</th><th>对象链</th><th>索引化</th></tr></thead><tbody><tr><td>单次查找</td><td>O(d)，d 为作用域深度</td><td>O(d)，但每步常数更小</td></tr><tr><td>全量引用统计</td><td>遍历所有 Binding 对象</td><td>顺序扫 references 数组</td></tr><tr><td>并行分析</td><td>难（对象图有环）</td><td>容易（数组分段）</td></tr><tr><td>增量修改</td><td>容易</td><td>需重建</td></tr></tbody></table></div>
+<p>这就是为什么「Babel 插件生态最丰富，但跑得慢」和「Oxc 快，但写插件没 Babel 舒服」是同一件事的两面。</p>
+<h2 id="六-边界情况-静态分析的敌人">六、边界情况：静态分析的敌人</h2>
+<h3 id="6-1-eval">6.1 eval</h3>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">function f() {
+  var x = 1;
+  eval("x");      // 字符串里的 x 无法静态解析
+}</code></pre></div>
+<p>只要有直接 <code class="inline">eval</code>，函数作用域内的变量就<strong>不能改名</strong>，因为字符串可能引用它们。压缩器的处理是：检测到 <code class="inline">eval</code>，把整个作用域标记为「不可 mangle」。</p>
+<h3 id="6-2-with">6.2 with</h3>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">with (obj) { x = 1; }   // x 可能是 obj.x，也可能是外层变量</code></pre></div>
+<p><code class="inline">with</code> 让作用域链变成动态的，静态分析直接失效。严格模式下 <code class="inline">with</code> 是语法错误，但 sloppy mode 里必须处理（保守：不优化、不改名）。</p>
+<h3 id="6-3-其他容易漏的点">6.3 其他容易漏的点</h3>
+<div class="table-wrap"><table><thead><tr><th>情况</th><th>为什么要小心</th></tr></thead><tbody><tr><td><code class="inline">arguments</code></td><td>函数内隐式绑定，改名会破坏</td></tr><tr><td>标签 <code class="inline">label:</code></td><td>与变量不同命名空间，但混淆时也要处理</td></tr><tr><td>私有字段 <code class="inline">#x</code></td><td>属于类作用域，不是普通 binding</td></tr><tr><td><code class="inline">catch (e)</code></td><td>参数在 catch 块内是 let 语义</td></tr><tr><td>全局对象属性</td><td><code class="inline">window.x</code> 与裸 <code class="inline">x</code> 在 sloppy mode 下可能互通</td></tr><tr><td>import/export</td><td>导入名是外部契约，不能随便改</td></tr></tbody></table></div>
+<h2 id="七-改名算法-为-c5-铺垫">七、改名算法（为 C5 铺垫）</h2>
+<p>有了 binding 和引用，改名就是「选一个不冲突的新名字，替换所有引用」：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">function rename(binding, newName) {
+  for (const ref of binding.references) {
+    ref.node.name = newName;
+  }
+  binding.scope.bindings.delete(binding.name);
+  binding.name = newName;
+  binding.scope.bindings.set(newName, binding);
+}
+
+function pickName(binding, alphabet) {
+  for (const cand of generate(alphabet)) {          // a, b, c, ... aa, ab
+    if (!conflicts(binding, cand)) return cand;
+  }
+  throw new Error("name space exhausted");
+}
+
+function conflicts(binding, name) {
+  // 1) 祖先作用域里已有同名？会遮蔽
+  for (let s = binding.scope.parent; s; s = s.parent) {
+    if (s.bindings.has(name)) return true;
+  }
+  // 2) 被捕获的子作用域里已有同名？会遮蔽外层
+  for (const child of capturedDescendants(binding.scope)) {
+    if (child.bindings.has(name)) return true;
+  }
+  return false;
+}</code></pre></div>
+<p>注意 <code class="inline">generate</code> 的命名空间大小：单字符有 54 个（<code class="inline">a-z</code>、<code class="inline">A-Z</code>、<code class="inline">$</code>、<code class="inline">_</code>），两个字符 2916 个。这决定了压缩器能压多狠，也决定了「名字分配」本质上是一个<strong>带冲突约束的编码问题</strong>——C5 会讲怎么按使用频率分配短名。</p>
+<p>一个常被忽略的优化：<strong>不同分支的作用域可以复用同一个短名</strong>。</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">function f() {
+  { let alpha = 1; }   // 可以叫 a
+  { let beta = 2; }    // 也可以叫 a，两者作用域不重叠
+}</code></pre></div>
+<p>Babel 的 <code class="inline">scope.generateUid</code> 不做这种复用（它只管全局唯一），terser 的 mangle 会做——这就是压缩率差距的来源之一。</p>
+<h2 id="八-小结-这一层给后面提供了什么">八、小结：这一层给后面提供了什么</h2>
+<p>作用域分析不是终点，它是三件事的地基：</p>
+<ol>
+<li><strong>压缩</strong>：只有知道 binding 与引用，才敢改名、才敢删「未使用变量」；</li>
+<li><strong>tree shaking</strong>：模块级导出是否被引用，本质是跨模块的 binding 引用统计（见打包器组）；</li>
+<li><strong>语法降级</strong>：把 <code class="inline">let</code> 转成 <code class="inline">var</code> 时，要判断有没有 TDZ、有没有循环闭包陷阱——全靠 binding 信息。</li>
+</ol>
+<p>下一篇换方向：树有了语义，<strong>怎么把它重新变回文本</strong>，并且让调试器还能对上原始代码。</p><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · 迷你编译器实验室：一份代码走完五个阶段</h2><a class="demo-open" href="../demos/17-compiler-lab.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/17-compiler-lab.html" title="迷你编译器实验室：一份代码走完五个阶段" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <a class="prev" href="../deep-dive/c2-ast-traverse.html">← C2 · AST 遍历与变换算法：visitor、path 与树的改写</a>
+    <a class="next" href="../deep-dive/c4-codegen-sourcemap.html">C4 · 代码生成与 Source Map 算法：从 AST 回到文本 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>
