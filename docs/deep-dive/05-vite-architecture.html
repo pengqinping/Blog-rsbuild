@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="Vite 8 是 Vite 历史上最大的一次架构改动——它把过去 esbuild + Rollup 两套内核合并成一套 Rolldown。本文以 8.4.2 为准，从 package.json 的依赖变化出发，讲清 Vite 现在到底由哪些层组成、dev 和 build 两条链分别调用谁、Environment 是什么，以及为什么这次迁移能带来 10–30 倍的构建提速。这是后两篇源码细读的地图。">
+<title>05 · Vite 8：从双 bundler 到统一 Rust 工具链 · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / 05 · Vite 8：从双 bundler 到统一 Rust 工具链</div>
+  <div class="article-head">
+    <span class="badge dark">源码</span>
+    <h1>05 · Vite 8：从双 bundler 到统一 Rust 工具链</h1>
+    <p class="digest">Vite 8 是 Vite 历史上最大的一次架构改动——它把过去 esbuild + Rollup 两套内核合并成一套 Rolldown。本文以 8.4.2 为准，从 package.json 的依赖变化出发，讲清 Vite 现在到底由哪些层组成、dev 和 build 两条链分别调用谁、Environment 是什么，以及为什么这次迁移能带来 10–30 倍的构建提速。这是后两篇源码细读的地图。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#一-先看依赖清单-架构写在-package-json-里">一、先看依赖清单：架构写在 package.json 里</a><a href="#二-三层模型-整机-bundler-编译器">二、三层模型：整机、bundler、编译器</a><a href="#三-dev-与-build-两条链-现在共用一套内核">三、dev 与 build：两条链，现在共用一套内核</a><a href="#3-1-开发链-原生-esm-按需转换">3.1 开发链：原生 ESM + 按需转换</a><a href="#3-2-生产链-一次-rolldown-构建">3.2 生产链：一次 Rolldown 构建</a><a href="#3-3-两条链的差异与统一">3.3 两条链的差异与统一</a><a href="#四-environment-api-vite-8-的组织方式">四、Environment API：Vite 8 的组织方式</a><a href="#五-源码地图-从哪个文件开始读">五、源码地图：从哪个文件开始读</a><a href="#六-这次迁移的另一面-升级要改什么">六、这次迁移的另一面：升级要改什么</a><a href="#七-小结">七、小结</a></aside>
+    <article class="markdown"><h1 id="05-vite-8-从双-bundler-到统一-rust-工具链">05 · Vite 8：从双 bundler 到统一 Rust 工具链</h1>
+<p>Vite 在很长一段时间里是个"两条腿走路"的构建工具：开发期用 esbuild 做依赖预构建和 TS/JSX 转换，生产期用 Rollup 打包。这个组合让它同时拿到了快的开发体验和成熟的产物优化，代价是两套转换管线、两套插件系统，以及大量用来对齐两者行为的胶水代码。</p>
+<p>Vite 8 结束了这个局面。它把内核换成了一个统一的 Rust bundler——<strong>Rolldown</strong>，编译层换成同团队的 <strong>Oxc</strong>。本文先把这套新架构的全貌画出来：有哪些层、每条链调用谁、哪些旧工具还留在兼容层里。后两篇再逐行读源码。</p>
+<h2 id="一-先看依赖清单-架构写在-package-json-里">一、先看依赖清单：架构写在 package.json 里</h2>
+<p>判断一个构建工具"到底用了谁"，最可靠的信号不是文档里的宣传语，而是它发布包的运行时依赖。Vite 8.4.2 的 <code class="inline">dependencies</code> 只有五个：</p>
+<div class="code-block"><div class="code-lang">json</div><pre><code class="language-json">{
+  "dependencies": {
+    "postcss": "^8.5.34",
+    "rolldown": "~1.4.0",
+    "picomatch": "^4.0.7",
+    "tinyglobby": "^0.2.17",
+    "lightningcss": "^1.33.0"
+  },
+  "peerDependencies": {
+    "esbuild": "^0.27.0 || ^0.28.0",
+    "@types/node": "^20.19.0 || &gt;=22.12.0",
+    "less": "^4.0.0",
+    "sass": "^1.70.0",
+    "terser": "^5.16.0"
+  },
+  "engines": {
+    "node": "^20.19.0 || &gt;=22.12.0"
+  }
+}</code></pre></div>
+<p>对比 Vite 7 就能看出变化有多大：</p>
+<div class="table-wrap"><table><thead><tr><th>角色</th><th>Vite 7</th><th>Vite 8</th><th>变化</th></tr></thead><tbody><tr><td>生产打包</td><td>Rollup（运行时依赖）</td><td><strong>Rolldown</strong>（运行时依赖）</td><td>换内核</td></tr><tr><td>依赖预构建</td><td>esbuild</td><td><strong>Rolldown</strong></td><td>换内核</td></tr><tr><td>TS / JSX 转换</td><td>esbuild</td><td><strong>Oxc</strong></td><td>换编译器</td></tr><tr><td>JS 压缩</td><td>esbuild</td><td><strong>Oxc minifier</strong></td><td>换压缩器</td></tr><tr><td>CSS 压缩</td><td>esbuild</td><td><strong>Lightning CSS</strong></td><td>默认内置，安装体积增加约 10 MB</td></tr><tr><td>配置加载</td><td>esbuild 打包配置</td><td><strong>Rolldown</strong>（<code class="inline">rolldown.config.ts</code> 构建自身）</td><td>—</td></tr><tr><td>esbuild</td><td>核心依赖</td><td><strong>可选 peer</strong></td><td>只为兼容 <code class="inline">transformWithEsbuild</code> 的用户</td></tr></tbody></table></div>
+<p>两个值得注意的点：</p>
+<ol>
+<li><strong>esbuild 从核心退成可选 peer</strong>。Vite 本体已经不 import 它了，只是保留了 <code class="inline">transformWithEsbuild</code> 这个公开 API 给生态；插件如果还在用，得自己把 esbuild 加进依赖。官方推荐迁移到新导出的 <code class="inline">transformWithOxc</code>。</li>
+<li><strong>Rollup 只剩兼容层的名字</strong>。你现在还能写 <code class="inline">build.rollupOptions</code>，但它是 <code class="inline">rolldownOptions</code> 的 alias；类型也全部从 <code class="inline">rolldown</code> 包导出，<code class="inline">RollupError</code>、<code class="inline">RollupLog</code> 这些名字只是沿用了旧称。</li>
+</ol>
+<p>再看一条容易被忽略的证据——Vite 用 <code class="inline">rolldown.config.ts</code> 构建自己：</p>
+<div class="code-block"><div class="code-lang">json</div><pre><code class="language-json">"scripts": {
+  "build-bundle": "rolldown --config rolldown.config.ts",
+  "lint": "oxlint src",
+  "format": "oxfmt"
+}</code></pre></div>
+<p>从构建产物到 lint 到格式化，整条自举链都在 VoidZero 自家工具上。</p>
+<h2 id="二-三层模型-整机-bundler-编译器">二、三层模型：整机、bundler、编译器</h2>
+<p>Vite 8 第一次让"整机—内核—编译器"三层由同一个团队维护，这也是这次整合最本质的收益：</p>
+<div class="code-block"><pre><code>整机  Vite          dev server、插件系统、配置、HMR、API 编排
+  │
+  ├─ 依赖解析    Vite 自己的 resolver（支持 tsconfigPaths、条件导出…）
+  │
+内核  Rolldown      打包、chunk 拆分、Tree Shaking、codegen
+  │
+编译器 Oxc         parser、semantic、transformer、minifier</code></pre></div>
+<p>过去这三层来自三个团队（Vite / Rollup / esbuild），行为不一致需要胶水代码抹平；现在 Rolldown 用 Oxc 做 parser 和 transformer，Vite 直接调 Rolldown，跨层的语义可以直接对齐。官方给出的例子是：<strong>用 Oxc 的 semantic 分析结果去做更好的 Tree Shaking</strong>——这在两套内核的年代几乎不可能低成本实现。</p>
+<p>性能收益用的是同一批真实项目在 preview / beta 阶段的数据：</p>
+<div class="table-wrap"><table><thead><tr><th>项目</th><th>生产构建变化</th></tr></thead><tbody><tr><td>Linear</td><td>46s → 6s</td></tr><tr><td>Ramp</td><td>减少 57%</td></tr><tr><td>Mercedes-Benz.io</td><td>最多减少 38%</td></tr><tr><td>Beehiiv</td><td>减少 64%</td></tr></tbody></table></div>
+<p>官方 benchmark 里 Rolldown 比 Rollup 快 10–30 倍，达到 esbuild 的量级。</p>
+<h2 id="三-dev-与-build-两条链-现在共用一套内核">三、dev 与 build：两条链，现在共用一套内核</h2>
+<p>理解 Vite 的关键，是把它想成<strong>两条独立的流水线</strong>，而不是一个"会打包的 dev server"。</p>
+<h3 id="3-1-开发链-原生-esm-按需转换">3.1 开发链：原生 ESM + 按需转换</h3>
+<p>开发时 Vite 不做整体打包。浏览器直接请求源码模块，dev server 在中间件里逐个转换：</p>
+<div class="code-block"><pre><code>浏览器请求 /src/main.ts
+  → Connect 中间件链
+  → transformMiddleware
+  → environment.transformRequest(url)
+  → 插件容器：resolveId → load → transform
+  → Oxc 把 TS/JSX 降级成 JS
+  → importAnalysis 改写裸模块 import 为 /node_modules/.vite/deps/xxx.js?v=hash
+  → 返回浏览器可执行的 ESM</code></pre></div>
+<p>这里有两个 Vite 的标志性设计：</p>
+<ul>
+<li><strong>裸模块必须预构建</strong>。浏览器不认识 <code class="inline">import React from 'react'</code> 这种裸 specifier，也不接受一个 CJS 包直接作为 ESM 加载。所以 <code class="inline">react</code> 这种依赖要提前打成 ESM 放到缓存目录。</li>
+<li><strong><code class="inline">?v=hash</code> 时间戳</strong>。预构建的产物 URL 带版本参数，依赖一变就换 hash，让浏览器缓存自然失效。</li>
+</ul>
+<p>开发链上真正调用 Rolldown / Oxc 的地方有三处：</p>
+<div class="table-wrap"><table><thead><tr><th>环节</th><th>工具</th><th>源码</th></tr></thead><tbody><tr><td>扫描入口，找出有哪些裸依赖</td><td><code class="inline">scan</code> from <code class="inline">rolldown/experimental</code></td><td><code class="inline">optimizer/scan.ts</code></td></tr><tr><td>把依赖打成 ESM 预构建产物</td><td><code class="inline">rolldown()</code> + <code class="inline">bundle.write()</code></td><td><code class="inline">optimizer/index.ts</code></td></tr><tr><td>把 TS / JSX 转成 JS</td><td><code class="inline">transformSync</code>（rolldown/utils 暴露 Oxc）</td><td><code class="inline">plugins/oxc.ts</code></td></tr></tbody></table></div>
+<p>也就是说，<strong>开发期也没有 esbuild 了</strong>，连"扫描 import"这一步都由 Rolldown 的 experimental scan 完成。</p>
+<h3 id="3-2-生产链-一次-rolldown-构建">3.2 生产链：一次 Rolldown 构建</h3>
+<p>生产构建收敛成一次标准的 bundler 调用：</p>
+<div class="code-block"><pre><code>build(inlineConfig)
+  → createBuilder → resolveConfig（command='build'）
+  → 遍历 config.environments，为每个环境建 BuildEnvironment
+  → builder.build(environment)
+  → resolveRolldownOptions（input、plugins、output、transform…）
+  → const { rolldown } = await import('rolldown')
+  → bundle = await rolldown(rolldownOptions)
+  → bundle.write(output) / bundle.generate(output)
+  → 给每个 chunk 注入 viteMetadata
+  → bundle.close()</code></pre></div>
+<p>链的形态没变——依然是你熟悉的 <code class="inline">rollupOptions</code>、依然有 <code class="inline">renderChunk</code> / <code class="inline">generateBundle</code> 这些 hook 名——但底层 <code class="inline">bundle</code> 已经是 <code class="inline">RolldownBuild</code>。插件 hook 会被 <code class="inline">injectEnvironmentToHooks()</code> 逐个包装，注入 <code class="inline">environment</code> 上下文和 <code class="inline">chunk.viteMetadata</code>。</p>
+<h3 id="3-3-两条链的差异与统一">3.3 两条链的差异与统一</h3>
+<div class="table-wrap"><table><thead><tr><th>维度</th><th>dev</th><th>build</th></tr></thead><tbody><tr><td>模块交付</td><td>浏览器逐模块请求原生 ESM</td><td>打包成 chunk</td></tr><tr><td>JS 转换</td><td>Oxc（transform hook）</td><td>Rolldown 内置（走 Oxc）</td></tr><tr><td>依赖</td><td>预构建到 <code class="inline">node_modules/.vite/deps</code></td><td>进 module graph，一起打包</td></tr><tr><td>默认压缩</td><td>无</td><td>Oxc minifier</td></tr><tr><td>HMR</td><td>有，WebSocket 推送</td><td>无</td></tr><tr><td>插件执行</td><td>PluginContainer</td><td>Rolldown 插件桥</td></tr></tbody></table></div>
+<p>统一之处在于：两条链的插件 API 是同一套，配置是同一份，解析器和转换器来自同一个 Rust 工具链。</p>
+<h2 id="四-environment-api-vite-8-的组织方式">四、Environment API：Vite 8 的组织方式</h2>
+<p>如果你翻 Vite 8 的源码，会发现 <code class="inline">server.moduleGraph</code>、<code class="inline">server.pluginContainer</code>、<code class="inline">server.transformRequest</code> 都带一个未来废弃警告。原因是这些能力现在属于 <strong>Environment</strong>：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const environments: Record&lt;string, DevEnvironment&gt; = {}
+
+// 兼容层：一个 ModuleGraph 代理到 client / ssr 各自的 graph
+let moduleGraph = new ModuleGraph({
+  client: () =&gt; environments.client.moduleGraph,
+  ssr: () =&gt; environments.ssr.moduleGraph,
+})
+
+// 兼容层：pluginContainer 也按 environments 构造
+let pluginContainer = createPluginContainer(environments)</code></pre></div>
+<p>默认情况下有两个环境：</p>
+<ul>
+<li><strong>client</strong>：浏览器侧，走 ESM、HMR、依赖预构建</li>
+<li><strong>ssr</strong>：服务端渲染侧，走 ModuleRunner</li>
+</ul>
+<p>每个环境有自己的 <code class="inline">moduleGraph</code>、<code class="inline">pluginContainer</code>、<code class="inline">transformRequest</code> 和 <code class="inline">hot</code> 通道。文件变更时，HMR 会对所有环境并行执行；预构建也为非 client 环境单独生成一份缓存（目录后缀 <code class="inline">_${environment.name}</code>）。</p>
+<p>设计意图是让一个 Vite server 能同时服务多个"运行时"——浏览器、SSR、worker、测试环境——它们共享配置与插件，但各自维护模块状态和转换结果。这也是 <code class="inline">hotUpdateEnvironments</code> 这个可配置钩子存在的原因。</p>
+<h2 id="五-源码地图-从哪个文件开始读">五、源码地图：从哪个文件开始读</h2>
+<p><code class="inline">packages/vite/src</code> 分成五块：</p>
+<div class="code-block"><pre><code>src/
+├── node/                  服务端：config、build、server、optimizer、plugins
+│   ├── config.ts             配置解析（所有兼容层在这里汇合）
+│   ├── build.ts              生产构建 + 多环境构建
+│   ├── environment.ts        Environment 抽象
+│   ├── baseEnvironment.ts    环境共用基类
+│   ├── server/
+│   │   ├── index.ts          createServer、中间件顺序、listen/restart
+│   │   ├── hmr.ts            HMR 传播算法
+│   │   ├── moduleGraph.ts    模块图与失效逻辑
+│   │   ├── pluginContainer.ts 插件 hook 执行器
+│   │   ├── transformRequest.ts 转换管线
+│   │   └── ws.ts             WebSocket 封装
+│   ├── optimizer/
+│   │   ├── scan.ts           Rolldown scan 找裸依赖
+│   │   ├── optimizer.ts      createDepsOptimizer 编排
+│   │   ├── index.ts          rolldown() 真正执行预构建
+│   │   └── rolldownDepPlugin.ts 预构建专用插件
+│   └── plugins/
+│       ├── oxc.ts            Oxc 转换插件 + esbuild→oxc 兼容
+│       ├── importAnalysis.ts import 改写 + HMR 边界识别
+│       └── ...               27 个内建插件
+├── client/
+│   ├── client.ts             HMR 客户端、WebSocket、消息处理
+│   └── overlay.ts            错误遮罩
+├── module-runner/            SSR / 非浏览器环境的模块执行
+├── shared/                   HMR 客户端与服务端共享的逻辑
+└── types/                    公开类型</code></pre></div>
+<p>推荐阅读顺序（也是后两篇的顺序）：</p>
+<ol>
+<li><code class="inline">server/index.ts</code> → 搞清 dev server 怎么起来、请求怎么走</li>
+<li><code class="inline">server/moduleGraph.ts</code> + <code class="inline">server/hmr.ts</code> + <code class="inline">client/client.ts</code> → 搞清 HMR 怎么传播</li>
+<li><code class="inline">optimizer/scan.ts</code> + <code class="inline">optimizer/index.ts</code> → 搞清依赖预构建为什么用 Rolldown</li>
+<li><code class="inline">build.ts</code> + <code class="inline">plugins/oxc.ts</code> + <code class="inline">config.ts</code> → 搞清生产构建与兼容层</li>
+</ol>
+<h2 id="六-这次迁移的另一面-升级要改什么">六、这次迁移的另一面：升级要改什么</h2>
+<p>Vite 8 做了一个相当周到的<strong>兼容层</strong>：大部分项目不改配置就能升级。它在三个地方工作：</p>
+<ol>
+<li>**<code class="inline">esbuild.<em></code> → <code class="inline">oxc.</em></code>**：<code class="inline">convertEsbuildConfigToOxcConfig()</code> 转换 <code class="inline">jsx</code>、<code class="inline">jsxFactory</code>、<code class="inline">jsxImportSource</code>、<code class="inline">define</code> 等；<code class="inline">banner</code> / <code class="inline">footer</code> 不再支持，提示改用 transform 插件。</li>
+<li><strong><code class="inline">optimizeDeps.esbuildOptions</code> → <code class="inline">optimizeDeps.rolldownOptions</code></strong>：<code class="inline">minify</code>、<code class="inline">treeShaking</code>、<code class="inline">define</code>、<code class="inline">loader</code>、<code class="inline">mainFields</code>、<code class="inline">conditions</code>、<code class="inline">platform</code> 等都有对应映射。</li>
+<li><strong><code class="inline">build.rollupOptions</code> → <code class="inline">build.rolldownOptions</code></strong>：<code class="inline">rollupOptions</code> 作为 alias 保留；插件同时给两者时，<code class="inline">rollupOptions</code> 被忽略并告警。</li>
+</ol>
+<p>但有几件事需要真的动手：</p>
+<ul>
+<li><code class="inline">configLoader: 'runner'</code> 已废弃，Vite 9 会移除，改用 <code class="inline">bundle</code> 或 <code class="inline">native</code></li>
+<li>原生装饰器降级暂时不支持（Oxc 在等规范推进），需要 Babel 或 SWC</li>
+<li>依赖 Vite 的框架（Astro、Nuxt、Vitest）要通过 overrides 覆盖 Vite 版本</li>
+<li>安装体积增加约 15 MB：约 10 MB 来自新内置的 Lightning CSS，约 5 MB 来自 Rolldown 二进制</li>
+</ul>
+<p>对复杂项目，官方建议两步走：先在 Vite 7 上换到 <code class="inline">rolldown-vite</code> 包隔离问题，再升 Vite 8。这样能分清问题来自 bundler 还是来自 Vite 8 本身。</p>
+<h2 id="七-小结">七、小结</h2>
+<ul>
+<li>Vite 8 的运行时依赖是 Rolldown + Oxc + Lightning CSS，esbuild 退为可选 peer、Rollup 只剩兼容别名</li>
+<li>三层（Vite / Rolldown / Oxc）由同一团队维护，行为一致性和跨层优化空间是这次整合的核心收益</li>
+<li>dev 链逐模块转换 + 依赖预构建，build 链一次 Rolldown 打包；两条链共用插件 API 与解析器</li>
+<li>Environment API 让 client / ssr / 自定义环境共享配置但独立维护模块图</li>
+<li>大部分配置通过兼容层自动转换，但原生装饰器、configLoader 等少数场景需要手动处理</li>
+</ul>
+<p>下一篇进入源码细读：从 <code class="inline">createServer()</code> 开始，一路走到 HMR 传播算法和浏览器端的消息处理。</p><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · Vite 工具链实验室：三条链与各层工具</h2><a class="demo-open" href="../demos/12-vite-lab.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/12-vite-lab.html" title="Vite 工具链实验室：三条链与各层工具" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <a class="prev" href="../deep-dive/04-rollup-internals.html">← 04 · Rollup 源码细读：模块图、Tree Shaking 与 Chunk</a>
+    <a class="next" href="../deep-dive/06-vite-dev-server-hmr.html">06 · Vite dev server 与 HMR：从请求到热更新 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

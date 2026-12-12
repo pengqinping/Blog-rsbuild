@@ -18,7 +18,7 @@
 </header>
 <main class="content">
   <div class="breadcrumb"><a href="../index.html">首页</a> / 工具深度解析</div>
-  <h1>工具深度解析 · 19 篇</h1>
+  <h1>工具深度解析 · 22 篇</h1>
   <p class="lead">路线：esbuild（E）→ Rollup（RU）→ Vite（V）→ Rspack / Rsbuild（R / S）→ Oxc（O）→ Rolldown（RD）→ Webpack（W）。每篇都包含架构设计与源码级解析：Oxc 讲透 parser / semantic / transformer / minifier，Rolldown 讲透 module loader / linker / IR / codegen。原有的 Rsbuild 入门与源码文章整体归入这一卷，编号 R / S 表示原入门 / 原源码系列。</p>
   <div class="cards"><a class="card" href="../deep-dive/01-esbuild-architecture.html">
     <div class="card-top"><span class="badge dark">源码</span><span class="num">E1</span></div>
@@ -42,6 +42,24 @@
     <div class="card-top"><span class="badge dark">源码</span><span class="num">RU2</span></div>
     <h3>04 · Rollup 源码细读：模块图、Tree Shaking 与 Chunk</h3>
     <p>逐文件拆开 Rollup：ModuleLoader 的加载链、Module 的 AST 与绑定、多 pass Tree Shaking、BigInt 位掩码 chunk 分配与 hash 占位符。</p>
+    <span class="card-link">进入深挖 →</span>
+  </a>
+<a class="card" href="../deep-dive/05-vite-architecture.html">
+    <div class="card-top"><span class="badge dark">源码</span><span class="num">V1</span></div>
+    <h3>05 · Vite 8：从双 bundler 到统一 Rust 工具链</h3>
+    <p>从依赖清单看 Vite 8 的真实架构：Rolldown 统一内核、Oxc 转换、Environment API，以及 dev 与 build 两条链的工具落点。</p>
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="../deep-dive/06-vite-dev-server-hmr.html">
+    <div class="card-top"><span class="badge dark">源码</span><span class="num">V2</span></div>
+    <h3>06 · Vite dev server 与 HMR：从请求到热更新</h3>
+    <p>逐行读 server/index.ts、moduleGraph.ts、hmr.ts 与 client.ts，讲清 Vite 的请求管线、模块图失效和 HMR 边界传播算法。</p>
+    <span class="card-link">进入深挖 →</span>
+  </a>
+<a class="card" href="../deep-dive/07-vite-rolldown-build.html">
+    <div class="card-top"><span class="badge dark">源码</span><span class="num">V3</span></div>
+    <h3>07 · Vite 生产构建：Rolldown 接管之后</h3>
+    <p>逐段读 build.ts、optimizer/index.ts 与配置兼容层，讲清 Vite 8 如何用 Rolldown 完成生产打包、依赖预构建，以及旧配置如何被翻译过去。</p>
     <span class="card-link">进入深挖 →</span>
   </a>
 <a class="card" href="../deep-dive/01-what-is-rsbuild.html">

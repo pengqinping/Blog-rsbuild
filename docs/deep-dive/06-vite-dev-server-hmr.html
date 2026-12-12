@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="Vite 的开发体验几乎是&quot;理所当然&quot;的快，但这份快背后是一套精密的编排：Connect 中间件顺序、模块图的软/硬失效、从变更点向上寻找 HMR 边界的传播算法、以及客户端如何拼接带时间戳的 URL。这一篇按真实调用链把这些代码走一遍，你会明白一次保存到底触发了什么。">
+<title>06 · Vite dev server 与 HMR：从请求到热更新 · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / 06 · Vite dev server 与 HMR：从请求到热更新</div>
+  <div class="article-head">
+    <span class="badge dark">源码</span>
+    <h1>06 · Vite dev server 与 HMR：从请求到热更新</h1>
+    <p class="digest">Vite 的开发体验几乎是&quot;理所当然&quot;的快，但这份快背后是一套精密的编排：Connect 中间件顺序、模块图的软/硬失效、从变更点向上寻找 HMR 边界的传播算法、以及客户端如何拼接带时间戳的 URL。这一篇按真实调用链把这些代码走一遍，你会明白一次保存到底触发了什么。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#一-createserver-服务器是怎么搭起来的">一、createServer：服务器是怎么搭起来的</a><a href="#1-配置与环境校验">1. 配置与环境校验</a><a href="#2-容器-http-websocket">2. 容器、HTTP、WebSocket</a><a href="#3-兼容层代理">3. 兼容层代理</a><a href="#4-中间件顺序">4. 中间件顺序</a><a href="#5-启动前先初始化">5. 启动前先初始化</a><a href="#6-watcher-与文件事件">6. watcher 与文件事件</a><a href="#二-模块图-软失效与硬失效">二、模块图：软失效与硬失效</a><a href="#三-hmr-服务端-从文件变更到更新消息">三、HMR 服务端：从文件变更到更新消息</a><a href="#传播算法-propagateupdate">传播算法：propagateUpdate</a><a href="#updatemodules-汇总成消息">updateModules：汇总成消息</a><a href="#四-客户端-收到消息之后做什么">四、客户端：收到消息之后做什么</a><a href="#js-update-拼接时间戳重新-import">js-update：拼接时间戳重新 import</a><a href="#css-update-克隆-link-避免-fouc">css-update：克隆 link，避免 FOUC</a><a href="#full-reload-20ms-去抖">full-reload：20ms 去抖</a><a href="#websocket-断线恢复">WebSocket 断线恢复</a><a href="#import-meta-hot-的注入">import.meta.hot 的注入</a><a href="#五-把一次保存串起来">五、把一次保存串起来</a><a href="#六-小结">六、小结</a></aside>
+    <article class="markdown"><h1 id="06-vite-dev-server-与-hmr-从请求到热更新">06 · Vite dev server 与 HMR：从请求到热更新</h1>
+<p>这一篇读四条源码链：<code class="inline">createServer()</code> 怎么把服务器搭起来、一次模块请求怎么被转换、文件保存后模块图怎么失效、以及 HMR 更新怎么传播到浏览器。所有代码来自 <code class="inline">vitejs/vite</code> 的 <code class="inline">main</code> 分支，对应 Vite 8.x。</p>
+<h2 id="一-createserver-服务器是怎么搭起来的">一、createServer：服务器是怎么搭起来的</h2>
+<p>对外入口是个很薄的包装：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export function createServer(inlineConfig: InlineConfig = {}): Promise&lt;ViteDevServer&gt; {
+  return _createServer(inlineConfig, { listen: true })
+}</code></pre></div>
+<p>真正的逻辑在 <code class="inline">_createServer()</code>。按执行顺序拆成六段：</p>
+<h3 id="1-配置与环境校验">1. 配置与环境校验</h3>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">disableCache()
+
+const config = isResolvedConfig(inlineConfig)
+  ? inlineConfig
+  : await resolveConfig(inlineConfig, 'serve')
+
+if (usedConfigs.has(config)) {
+  throw new Error(`There is already a server associated with the config.`)
+}
+if (config.command !== 'serve') {
+  throw new Error(`Config was resolved for a "build", expected a "serve" command.`)
+}
+usedConfigs.add(config)</code></pre></div>
+<p><code class="inline">disableCache()</code> 来自任务客户端——dev server 是长驻进程，网络响应和 HMR 更新不能被缓存重放。一个 config 对象只能关联一个 server，这是防止重复初始化的硬约束。</p>
+<h3 id="2-容器-http-websocket">2. 容器、HTTP、WebSocket</h3>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const middlewares = connect() as Connect.Server
+const httpServer = middlewareMode
+  ? null
+  : await resolveHttpServer(middlewares, httpsOptions)
+const ws = createWebSocketServer(httpServer, config, httpsOptions)
+
+let hot = ws</code></pre></div>
+<p>注意 <strong>WebSocket server 的创建早于 Environment</strong>。随后 <code class="inline">initEnvironments()</code> 创建各环境时会把 <code class="inline">ws</code> 传进去：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">await Promise.all(
+  Object.entries(config.environments).map(async ([name, environmentOptions]) =&gt; {
+    const environment = await environmentOptions.dev.createEnvironment(name, config, { ws })
+    environments[name] = environment
+    await environment.init({ watcher, previousInstance })
+  }),
+)</code></pre></div>
+<p><code class="inline">middlewareMode</code> 下没有 httpServer，server 会被嵌进别的 Node 服务里。</p>
+<h3 id="3-兼容层代理">3. 兼容层代理</h3>
+<p>server 上的 <code class="inline">moduleGraph</code>、<code class="inline">pluginContainer</code>、<code class="inline">transformRequest</code> 全是要废弃的兼容入口，真实能力在 environment 上：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">transformRequest(url, options) {
+  warnFutureDeprecation(config, 'removeServerTransformRequest')
+  const environment = server.environments[options?.ssr ? 'ssr' : 'client']
+  return environment.transformRequest(url)
+}</code></pre></div>
+<p>还有一个关键的 <code class="inline">reflexServer</code>：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const reflexServer = new Proxy(server, {
+  get: (_, property) =&gt; server[property],
+  set: (_, property, value) =&gt; { server[property] = value; return true },
+})</code></pre></div>
+<p>restart 时内部 <code class="inline">server</code> 变量会被整个替换，但已经注册的 watcher 和中间件回调持有的是旧引用。<code class="inline">reflexServer</code> 让这些回调永远读到最新实例——这是 Vite restart 能"原地换芯"的关键技巧。</p>
+<h3 id="4-中间件顺序">4. 中间件顺序</h3>
+<p><code class="inline">applyMiddlewares()</code> 里的注册顺序直接决定请求命运，值得完整抄下来：</p>
+<div class="code-block"><pre><code>0.  timeMiddleware                    [调试开关]
+1.  rejectInvalidRequestMiddleware
+2.  corsMiddleware                    [配置开启]
+3.  hostValidationMiddleware          [防 DNS rebinding，HTTPS 跳过]
+
+4.  configureServer hooks             ← 用户中间件插在这里（pre）
+
+5.  cachedTransformMiddleware          [非 bundledDev]
+6.  proxyMiddleware                    [配置开启]
+7.  baseMiddleware                     [base ≠ '/']
+8.  launchEditorMiddleware             /__open-in-editor
+9.  viteHMRPingMiddleware
+10. servePublicMiddleware              /public 原样服务，不转换
+
+11a. bundledDev: triggerLazyBundling → memoryFiles
+11b. 常规:     transformMiddleware → serveRawFs → serveStatic
+
+12. htmlFallbackMiddleware
+13. configureServer postHooks          ← hook 返回的函数在这里执行
+14. indexHtmlMiddleware
+15. notFoundMiddleware
+16. errorMiddleware</code></pre></div>
+<p>几个容易踩坑的细节：</p>
+<ul>
+<li><code class="inline">configureServer</code> 的返回值会放进 <code class="inline">postHooks</code>，在 HTML fallback <strong>之后</strong>、<code class="inline">indexHtmlMiddleware</code> <strong>之前</strong>执行，所以用户中间件可以替换 <code class="inline">index.html</code> 的处理。</li>
+<li><code class="inline">servePublicMiddleware</code> 在 transform 之前，<code class="inline">/public</code> 下的文件不经过任何转换。</li>
+<li>bundled dev 模式（<code class="inline">experimental.bundledDev</code>）走完全不同的 11a 分支：不再逐模块从磁盘转换，而是惰性打包到内存。</li>
+</ul>
+<h3 id="5-启动前先初始化">5. 启动前先初始化</h3>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">httpServer.listen = (async (port, ...args) =&gt; {
+  try {
+    await initServer(true)   // buildStart + 各 environment.listen
+  } catch (e) {
+    httpServer.emit('error', e)
+    return
+  }
+  return listen(port, ...args)
+}) as any</code></pre></div>
+<p>Vite 重写了 <code class="inline">httpServer.listen</code>，在真正监听端口前先跑 <code class="inline">initServer()</code>：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">if (!config.experimental.bundledDev) {
+  // 兼容：只对 client 环境先跑 buildStart
+  await environments.client.pluginContainer.buildStart()
+}
+if (onListen || options.listen) {
+  await Promise.all(Object.values(environments).map((e) =&gt; e.listen(server)))
+}</code></pre></div>
+<p>依赖预构建就是在 <code class="inline">buildStart()</code> 阶段被触发的——所以<strong>服务器开始监听时，预构建已经启动</strong>。</p>
+<h3 id="6-watcher-与文件事件">6. watcher 与文件事件</h3>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const onFileChange = async (file: string) =&gt; {
+  file = normalizePath(file)
+  reloadOnTsconfigChange(server, file)
+  await Promise.all(
+    Object.values(server.environments).map((environment) =&gt;
+      environment.pluginContainer.watchChange(file, { event: 'update' }),
+    ),
+  )
+  for (const environment of Object.values(server.environments)) {
+    environment.moduleGraph.onFileChange(file)
+  }
+  await onHMRUpdate('update', file)
+}</code></pre></div>
+<p>一次 change 事件依次做三件事：通知插件、让每个环境的模块图失效、走 HMR。配置文件的变化不进这条链，而是单独判断后 <code class="inline">restartServerWithUrls()</code>。</p>
+<h2 id="二-模块图-软失效与硬失效">二、模块图：软失效与硬失效</h2>
+<p><code class="inline">EnvironmentModuleNode</code> 是核心数据结构：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export class EnvironmentModuleNode {
+  environment: string
+  url: string                          // 浏览器可见 URL，以 / 开头
+  id: string | null = null             // 解析后的文件路径 + query
+  file: string | null = null
+  type: 'js' | 'css' | 'asset'
+  importers = new Set&lt;EnvironmentModuleNode&gt;()
+  importedModules = new Set&lt;EnvironmentModuleNode&gt;()
+  acceptedHmrDeps = new Set&lt;EnvironmentModuleNode&gt;()
+  acceptedHmrExports: Set&lt;string&gt; | null = null
+  importedBindings: Map&lt;string, Set&lt;string&gt;&gt; | null = null
+  isSelfAccepting?: boolean
+  transformResult: TransformResult | null = null
+  lastHMRTimestamp = 0
+  invalidationState: TransformResult | 'HARD_INVALIDATED' | undefined
+  staticImportedUrls?: Set&lt;string&gt;
+}</code></pre></div>
+<p><code class="inline">invalidationState</code> 是 Vite 8 里最值得注意的字段。它把失效分成两档：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">invalidateModule(mod, seen = new Set(), timestamp, isHmr = false, softInvalidate = false) {
+  const prevInvalidationState = mod.invalidationState
+
+  if (softInvalidate) {
+    // 软失效：保留旧的 transformResult，下次只替换 import 时间戳
+    mod.invalidationState ??= mod.transformResult ?? 'HARD_INVALIDATED'
+  } else {
+    // 硬失效：整个清掉，下次必须重新 transform
+    mod.invalidationState = 'HARD_INVALIDATED'
+  }
+
+  if (seen.has(mod) &amp;&amp; prevInvalidationState === mod.invalidationState) return
+  seen.add(mod)
+
+  const etag = mod.transformResult?.etag
+  if (etag) this.etagToModuleMap.delete(etag)
+  mod.transformResult = null
+  mod.ssrModule = null
+  mod.ssrError = null
+
+  mod.importers.forEach((importer) =&gt; {
+    if (!importer.acceptedHmrDeps.has(mod)) {
+      const shouldSoftInvalidateImporter =
+        (importer.staticImportedUrls?.has(mod.url) || softInvalidate) &amp;&amp;
+        importer.type === 'js'
+      this.invalidateModule(importer, seen, timestamp, isHmr, shouldSoftInvalidateImporter)
+    }
+  })
+}</code></pre></div>
+<p>这段递归揭示了一个重要优化：<strong>HMR 链上的上游模块如果只是静态 import 了变更模块，它可以软失效——保留 transformResult，下次请求时只改 import 里的 <code class="inline">?t=</code> 时间戳，不用重新跑一遍插件转换</strong>。而 watched 文件、glob 依赖这类非静态引用只能硬失效。</p>
+<p>传播到 HMR boundary 就停：<code class="inline">if (!importer.acceptedHmrDeps.has(mod))</code>——接受该依赖的 importer 不会被连带失效。</p>
+<p>模块图还有几个 map，<code class="inline">ensureEntryFromUrl()</code> 负责维护它们：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">urlToModuleMap: Map&lt;string, EnvironmentModuleNode&gt;
+idToModuleMap: Map&lt;string, EnvironmentModuleNode&gt;
+etagToModuleMap: Map&lt;string, EnvironmentModuleNode&gt;
+fileToModulesMap: Map&lt;string, Set&lt;EnvironmentModuleNode&gt;&gt;
+_unresolvedUrlToModuleMap: Map&lt;string, EnvironmentModuleNode | Promise&lt;...&gt;&gt;</code></pre></div>
+<p>一个文件可能对应多个模块（不同 query，<code class="inline">?raw</code>、<code class="inline">?worker</code> 等），所以是 <code class="inline">fileToModulesMap</code>。<code class="inline">_unresolvedUrlToModuleMap</code> 存的是 Promise，让并发的同一 URL 解析只做一次。</p>
+<h2 id="三-hmr-服务端-从文件变更到更新消息">三、HMR 服务端：从文件变更到更新消息</h2>
+<p>入口是 <code class="inline">handleHMRUpdate(type, file, server)</code>。第一层是三类"不按 HMR 处理"的判断：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const isConfig = file === config.configFile
+const isConfigDependency = config.configFileDependencies.some((name) =&gt; file === name)
+const isEnv = config.envDir !== false &amp;&amp;
+  getEnvFilesForMode(config.mode, config.envDir).includes(file)
+
+if (isConfig || isConfigDependency || isEnv) {
+  await restartServerWithUrls(server)
+  return
+}
+
+if (file.startsWith(withTrailingSlash(normalizedClientDir))) {
+  environments.forEach(({ hot }) =&gt; hot.send({
+    type: 'full-reload', path: '*', triggeredBy: path.resolve(config.root, file),
+  }))
+  return
+}</code></pre></div>
+<p>配置 / 环境变量变化 → 重启；Vite client 自己变化 → 全量刷新。</p>
+<p>接下来按环境准备模块集合，并跑插件的 <code class="inline">hotUpdate</code> hook（旧的 <code class="inline">handleHotUpdate</code> 已标废弃）：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">for (const plugin of getSortedHotUpdatePlugins(clientEnvironment)) {
+  if (plugin.hotUpdate) {
+    const filteredModules = await getPluginHookHandler(plugin, 'hotUpdate')
+      .call(clientContext, clientHotUpdateOptions)
+    if (filteredModules) clientHotUpdateOptions.modules = filteredModules
+  }
+}</code></pre></div>
+<p>插件可以过滤、替换初始模块集合，直接决定 HMR 传播从哪里开始。然后所有环境并行处理：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const hotUpdateEnvironments =
+  server.config.server.hotUpdateEnvironments ??
+  ((server, hmr) =&gt; Promise.all(
+    Object.values(server.environments).map((environment) =&gt; hmr(environment)),
+  ))</code></pre></div>
+<h3 id="传播算法-propagateupdate">传播算法：propagateUpdate</h3>
+<p>这是整个 HMR 最核心的函数。它从变更模块出发，沿 <code class="inline">importers</code> 向上找 boundary：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">function propagateUpdate(node, traversedModules, boundaries, currentChain = [node]) {
+  if (traversedModules.has(node)) return false
+  traversedModules.add(node)
+
+  // 没分析过的模块（浏览器没加载过）→ 停止传播
+  if (node.id &amp;&amp; node.isSelfAccepting === undefined) return false
+
+  // 情况 1：模块自接受 import.meta.hot.accept()
+  if (node.isSelfAccepting) {
+    boundaries.push({ boundary: node, acceptedVia: node,
+      isWithinCircularImport: isNodeWithinCircularImports(node, currentChain) })
+    return false
+  }
+
+  // 情况 2：模块声明接受自己的某些导出
+  if (node.acceptedHmrExports) {
+    boundaries.push({ boundary: node, acceptedVia: node, ... })
+  } else if (!node.importers.size) {
+    return true   // dead end：既不自接受，也没人 import 它
+  }
+
+  // 情况 3：向上遍历每个 importer
+  for (const importer of node.importers) {
+    const subChain = [...currentChain, importer]
+
+    // importer 显式接受当前依赖：import.meta.hot.accept('./dep', cb)
+    if (importer.acceptedHmrDeps.has(node)) {
+      boundaries.push({ boundary: importer, acceptedVia: node,
+        isWithinCircularImport: isNodeWithinCircularImports(importer, subChain) })
+      continue
+    }
+
+    // importer 导入的 bindings 全被上游的 acceptedHmrExports 覆盖 → 不用继续传播
+    if (node.id &amp;&amp; node.acceptedHmrExports &amp;&amp; importer.importedBindings) {
+      const imported = importer.importedBindings.get(node.id)
+      if (imported &amp;&amp; areAllImportsAccepted(imported, node.acceptedHmrExports)) continue
+    }
+
+    // 递归向上；上层 dead end 则整条链失败
+    if (!currentChain.includes(importer) &amp;&amp;
+        propagateUpdate(importer, traversedModules, boundaries, subChain)) {
+      return true
+    }
+  }
+  return false
+}</code></pre></div>
+<p>返回值的语义是 <code class="inline">HasDeadEnd = string | boolean</code>：<code class="inline">false</code> 表示这条链可以局部更新；<code class="inline">true</code>（或带原因的字符串）表示无法恢复，必须整页刷新。</p>
+<p><code class="inline">lexAcceptedHmrDeps()</code> 在转换阶段就把 <code class="inline">import.meta.hot.accept()</code> 的参数静态解析出来，填进 <code class="inline">acceptedHmrDeps</code> / <code class="inline">acceptedHmrExports</code>。它只接受字符串字面量或字符串数组，动态表达式会直接报错。</p>
+<p>循环依赖是专门的难题。<code class="inline">isNodeWithinCircularImports()</code> 用 <code class="inline">nodeChain</code> 和 <code class="inline">currentChain</code> 检测 boundary 是否落在环里：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const importerIndex = nodeChain.indexOf(importer)
+if (importerIndex &gt; -1) {
+  debugHmr?.(colors.yellow(`circular imports detected: `) + ...)
+  return true
+}</code></pre></div>
+<p>因为环里的 accepted 模块无法恢复执行顺序，这个标记会一路传给客户端。</p>
+<h3 id="updatemodules-汇总成消息">updateModules：汇总成消息</h3>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export function updateModules(environment, file, modules, timestamp, firstInvalidatedBy?) {
+  const updates: Update[] = []
+  const invalidatedModules = new Set()
+  const traversedModules = new Set()
+  let needFullReload: HasDeadEnd = modules.length === 0
+
+  for (const mod of modules) {
+    const boundaries: PropagationBoundary[] = []
+    const hasDeadEnd = propagateUpdate(mod, traversedModules, boundaries)
+
+    environment.moduleGraph.invalidateModule(
+      mod, invalidatedModules, timestamp, true,
+    )
+
+    if (needFullReload) continue
+    if (hasDeadEnd) { needFullReload = hasDeadEnd; continue }
+
+    updates.push(...boundaries.map(({ boundary, acceptedVia, isWithinCircularImport }) =&gt; ({
+      type: `${boundary.type}-update`,   // js-update 或 css-update
+      timestamp,
+      path: boundary.url,
+      acceptedPath: acceptedVia.url,
+      explicitImportRequired: boundary.type === 'js'
+        ? isExplicitImportRequired(acceptedVia.url) : false,
+      isWithinCircularImport,
+      firstInvalidatedBy,
+    })))
+  }
+
+  if (needFullReload || isClientHtmlChange) {
+    hot.send({ type: 'full-reload', triggeredBy, path: ... })
+    return
+  }
+  hot.send({ type: 'update', updates })
+}</code></pre></div>
+<p><code class="inline">type</code> 来自 boundary 的类型：<code class="inline">js</code> → <code class="inline">js-update</code>，<code class="inline">css</code> → <code class="inline">css-update</code>。注意 WebSocket 顶层消息永远是 <code class="inline">update</code>，<code class="inline">js-update</code> / <code class="inline">css-update</code> 是 <code class="inline">updates[]</code> 数组项的类型。</p>
+<p>触发 full reload 的条件有四类：</p>
+<ol>
+<li>完全没有匹配的模块</li>
+<li><code class="inline">propagateUpdate()</code> 返回 dead end（既不自接受，也没有接受它的 importer）</li>
+<li><code class="inline">firstInvalidatedBy</code> 与某个 <code class="inline">acceptedVia</code> 相同——<code class="inline">hot.invalidate()</code> 引发的循环更新</li>
+<li>client 环境的 HTML 文件变化</li>
+</ol>
+<p>错误路径也会发消息：插件 hook 抛错时发 <code class="inline">type: 'error'</code>；模块被裁剪时 <code class="inline">handlePrunedModules()</code> 发 <code class="inline">type: 'prune'</code>。</p>
+<h2 id="四-客户端-收到消息之后做什么">四、客户端：收到消息之后做什么</h2>
+<p><code class="inline">src/client/client.ts</code> 里的 <code class="inline">handleMessage()</code> 是个完整的 switch：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">async function handleMessage(payload: HotPayload) {
+  const activeHmrClient = bundledDevClient ?? hmrClient
+  switch (payload.type) {
+    case 'connected': ...
+    case 'update': ...
+    case 'custom': ...       // 含 vite:ws:disconnect 的恢复逻辑
+    case 'full-reload': ...
+    case 'prune': ...
+    case 'error': ...
+    case 'ping': ...
+    case 'bundled-dev-update': ...
+  }
+}</code></pre></div>
+<h3 id="js-update-拼接时间戳重新-import">js-update：拼接时间戳重新 import</h3>
+<p>客户端不做网络请求，而是用动态 <code class="inline">import()</code> 重新加载模块，关键在 URL 拼接：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const [acceptedPathWithoutQuery, query] = acceptedPath.split(`?`)
+const moduleUrl =
+  `${acceptedPathWithoutQuery}?${explicitImportRequired ? 'import&amp;' : ''}` +
+  `t=${timestamp}${query ? `&amp;${query}` : ''}`
+const browserUrl = moduleUrlToBrowserUrl(moduleUrl, base)
+const importPromise = import(/* @vite-ignore */ browserUrl)</code></pre></div>
+<p><code class="inline">?t=&lt;timestamp&gt;</code> 让浏览器把这次 import 当成全新资源。<code class="inline">explicitImportRequired</code> 会插入 <code class="inline">import&amp;</code>，用于文件扩展名缺失的场景。</p>
+<p>如果 boundary 在循环依赖里，更新失败时会降级：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">if (isWithinCircularImport) {
+  importPromise.catch(() =&gt; {
+    console.info(`[hmr] ${acceptedPath} failed to apply HMR as it's within a circular import. Reloading page...`)
+    pageReload()
+  })
+}</code></pre></div>
+<p><code class="inline">js-update</code> 交给 <code class="inline">hmrClient.queueUpdate(update)</code> 排队，<code class="inline">applyUpdate</code> / dispose 等回调逻辑在 <code class="inline">src/shared/hmr.ts</code> 的 <code class="inline">HMRClient</code> 里。</p>
+<h3 id="css-update-克隆-link-避免-fouc">css-update：克隆 link，避免 FOUC</h3>
+<p>CSS 不用 JS 模块那套，而是换 <code class="inline">&lt;link&gt;</code>：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const moduleUrl = `${searchUrl}${searchUrl.includes('?') ? '&amp;' : '?'}t=${timestamp}`
+const newLinkTag = el.cloneNode() as HTMLLinkElement
+newLinkTag.href = new URL(browserUrl, el.href).href
+
+const removeOldEl = () =&gt; { el.remove(); console.debug(`[vite] css hot updated: ${searchUrl}`); resolve() }
+newLinkTag.addEventListener('load', removeOldEl)
+newLinkTag.addEventListener('error', removeOldEl)
+outdatedLinkTags.add(el)
+el.after(newLinkTag)</code></pre></div>
+<p>先插入新 link、等它加载完成再移除旧的——直接改 <code class="inline">href</code> 会造成样式闪烁（FOUC）。</p>
+<h3 id="full-reload-20ms-去抖">full-reload：20ms 去抖</h3>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const debounceReload = (time: number) =&gt; {
+  let timer: ReturnType&lt;typeof setTimeout&gt; | null
+  return () =&gt; {
+    if (timer) { clearTimeout(timer); timer = null }
+    timer = setTimeout(() =&gt; location.reload(), time)
+  }
+}
+export const pageReload = debounceReload(20)</code></pre></div>
+<p>一次保存可能触发多个更新消息，20ms 去抖避免重复刷新。</p>
+<h3 id="websocket-断线恢复">WebSocket 断线恢复</h3>
+<p>连接用 <code class="inline">createWebSocketModuleRunnerTransport</code>，协议名 <code class="inline">vite-hmr</code>。如果连不上且端口是从页面推断的，会退回 <code class="inline">__HMR_DIRECT_TARGET__</code> 直连。</p>
+<p>断线后不是简单重连，而是轮询等待服务恢复：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">async function waitForSuccessfulPingInternal(socketUrl, visibilityManager, ms = 1000) {
+  async function ping() {
+    const socket = new WebSocket(socketUrl, 'vite-ping')
+    // open → true，error → false
+  }
+  if (await ping()) return
+  await wait(ms)
+  while (true) {
+    if (visibilityManager.currentState === 'visible') {
+      if (await ping()) break
+      await wait(ms)
+    } else {
+      await waitForWindowShow(visibilityManager)
+    }
+  }
+}</code></pre></div>
+<p>协议名是 <code class="inline">vite-ping</code>，页面不可见时暂停主动探测。实现上优先用 SharedWorker 跑轮询（避免多标签页重复探测），不支持时才回退到主线程。恢复后 <code class="inline">location.reload()</code>。</p>
+<h3 id="import-meta-hot-的注入">import.meta.hot 的注入</h3>
+<p>客户端只导出工厂：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export function createHotContext(moduleUrl: string): ViteHotContext {
+  return new HMRContext(hmrClient, moduleUrl)
+}</code></pre></div>
+<p>真正的注入发生在 <code class="inline">importAnalysis</code> 转换模块时，给每个模块加上：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">import { createHotContext as __vite__createHotContext } from "/@vite/client";
+import.meta.hot = __vite__createHotContext("/src/foo.ts");</code></pre></div>
+<p>HMRContext 提供 <code class="inline">accept</code> / <code class="inline">dispose</code> / <code class="inline">prune</code> / <code class="inline">decline</code> / <code class="inline">invalidate</code> / <code class="inline">on</code>，实现在 <code class="inline">src/shared/hmr.ts</code>。</p>
+<h2 id="五-把一次保存串起来">五、把一次保存串起来</h2>
+<div class="code-block"><pre><code>保存 src/Button.tsx
+  → chokidar change 事件
+  → 各环境 pluginContainer.watchChange()
+  → 各环境 moduleGraph.onFileChange() → invalidateModule（软/硬失效）
+  → handleHMRUpdate()
+      ├─ 是配置/env？→ restart server
+      ├─ hotUpdate 插件 hook 过滤模块
+      └─ 所有环境并行 hmr()
+          → updateModules()
+              → propagateUpdate() 沿 importers 找 boundary
+              → 找到：send { type: 'update', updates: [js-update...] }
+              → 没找到：send { type: 'full-reload' }
+  → 浏览器 handleMessage()
+      ├─ js-update → import(url + '?t=' + timestamp)
+      ├─ css-update → 克隆 &lt;link&gt;，加载后移除旧的
+      └─ full-reload → pageReload()（20ms 去抖）</code></pre></div>
+<h2 id="六-小结">六、小结</h2>
+<ul>
+<li><code class="inline">createServer()</code> 的六段流程里，ws 早于 Environment 创建；中间件顺序决定请求命运；<code class="inline">reflexServer</code> 让 restart 保持实例身份</li>
+<li>模块图用软/硬两档失效：软失效保留 transformResult，只换 import 时间戳；硬失效重跑整个转换链</li>
+<li><code class="inline">propagateUpdate()</code> 沿 importers 找 boundary，三种 accept 形态（自接受、导出接受、依赖接受），找不到就 full reload</li>
+<li>客户端用动态 <code class="inline">import()</code> + <code class="inline">?t=</code> 时间戳完成 JS 更新，用克隆 link 完成 CSS 更新，全量刷新做 20ms 去抖</li>
+<li>断线后通过 <code class="inline">vite-ping</code> 协议轮询，SharedWorker 负责跨标签页去重</li>
+</ul>
+<p>下一篇转到生产构建：读 <code class="inline">build.ts</code> 里 Rolldown 如何接管打包，以及兼容层怎么把 esbuild / Rollup 的旧配置翻译过去。</p><div class="article-nav">
+    <a class="prev" href="../deep-dive/05-vite-architecture.html">← 05 · Vite 8：从双 bundler 到统一 Rust 工具链</a>
+    <a class="next" href="../deep-dive/07-vite-rolldown-build.html">07 · Vite 生产构建：Rolldown 接管之后 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

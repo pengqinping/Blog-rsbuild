@@ -22,7 +22,7 @@
       <h1>前端构建体系指南</h1>
       <p class="hero-sub">从全局概念到源码架构 · 讲透 Vite、Rsbuild、Rspack、Rolldown 与 Oxc</p>
       <div class="hero-actions"><a class="btn primary" href="foundation/index.html">构建体系概览 →</a><a class="btn ghost" href="comparison/index.html">代表工具横评 →</a></div>
-      <div class="hero-stats"><span><strong>5</strong> 篇构建体系概览</span><span><strong>0</strong> 篇代表工具横评</span><span><strong>19</strong> 篇工具深度解析</span></div>
+      <div class="hero-stats"><span><strong>5</strong> 篇构建体系概览</span><span><strong>0</strong> 篇代表工具横评</span><span><strong>22</strong> 篇工具深度解析</span></div>
     </div>
   </section>
   <section class="section">
@@ -70,7 +70,7 @@
 </section>
 <section class="section">
   <div class="section-head">
-    <h2>工具深度解析 · 19 篇</h2>
+    <h2>工具深度解析 · 22 篇</h2>
     <p>每个工具都包含架构设计与源码级解析</p>
   </div>
   <div class="cards"><a class="card" href="deep-dive/01-esbuild-architecture.html">
@@ -95,6 +95,24 @@
     <div class="card-top"><span class="badge dark">源码</span><span class="num">RU2</span></div>
     <h3>04 · Rollup 源码细读：模块图、Tree Shaking 与 Chunk</h3>
     <p>逐文件拆开 Rollup：ModuleLoader 的加载链、Module 的 AST 与绑定、多 pass Tree Shaking、BigInt 位掩码 chunk 分配与 hash 占位符。</p>
+    <span class="card-link">进入深挖 →</span>
+  </a>
+<a class="card" href="deep-dive/05-vite-architecture.html">
+    <div class="card-top"><span class="badge dark">源码</span><span class="num">V1</span></div>
+    <h3>05 · Vite 8：从双 bundler 到统一 Rust 工具链</h3>
+    <p>从依赖清单看 Vite 8 的真实架构：Rolldown 统一内核、Oxc 转换、Environment API，以及 dev 与 build 两条链的工具落点。</p>
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="deep-dive/06-vite-dev-server-hmr.html">
+    <div class="card-top"><span class="badge dark">源码</span><span class="num">V2</span></div>
+    <h3>06 · Vite dev server 与 HMR：从请求到热更新</h3>
+    <p>逐行读 server/index.ts、moduleGraph.ts、hmr.ts 与 client.ts，讲清 Vite 的请求管线、模块图失效和 HMR 边界传播算法。</p>
+    <span class="card-link">进入深挖 →</span>
+  </a>
+<a class="card" href="deep-dive/07-vite-rolldown-build.html">
+    <div class="card-top"><span class="badge dark">源码</span><span class="num">V3</span></div>
+    <h3>07 · Vite 生产构建：Rolldown 接管之后</h3>
+    <p>逐段读 build.ts、optimizer/index.ts 与配置兼容层，讲清 Vite 8 如何用 Rolldown 完成生产打包、依赖预构建，以及旧配置如何被翻译过去。</p>
     <span class="card-link">进入深挖 →</span>
   </a>
 <a class="card" href="deep-dive/01-what-is-rsbuild.html">

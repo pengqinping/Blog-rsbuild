@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Demo · Vite 工具链实验室</title>
+<link rel="stylesheet" href="assets/demo.css">
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+</head>
+<body>
+<div id="app" class="demo-wrap" v-cloak>
+  <div class="demo-head">
+    <span class="demo-tag">工具深挖 · Demo 12</span>
+    <h1>Vite 工具链实验室</h1>
+    <p class="demo-desc">切换 Vite 7 / Vite 8，看每条链由谁接管；再走一遍 dev 请求管线与 HMR 传播。教学模拟，依据 Vite 8.4.2 源码。</p>
+  </div>
+
+  <div class="panel">
+    <div class="spread">
+      <span class="label">一、工具链对照：谁做了什么</span>
+      <div class="row">
+        <button :class="version === 7 ? '' : 'ghost'" @click="version = 7">Vite 7</button>
+        <button :class="version === 8 ? '' : 'ghost'" @click="version = 8">Vite 8</button>
+      </div>
+    </div>
+    <p class="demo-desc" style="margin:10px 0">
+      {{ version === 7 ? '双内核：esbuild 管开发，Rollup 管生产，中间靠胶水代码对齐行为。' : '单内核：Rolldown 统一打包与预构建，Oxc 负责转换与压缩，Lightning CSS 管 CSS。' }}
+    </p>
+    <table>
+      <thead><tr><th>环节</th><th>Vite {{ version }}</th><th>源码 / 证据</th></tr></thead>
+      <tbody>
+        <tr v-for="r in chainRows" :key="r.stage">
+          <td>{{ r.stage }}</td>
+          <td><span class="badge" :class="r.modern ? 'green' : 'red'">{{ r.tool }}</span></td>
+          <td><code>{{ r.src }}</code></td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="tip" v-if="version === 8">
+      <code>esbuild</code> 已退为可选 peer，仅为 <code>transformWithEsbuild</code> 兼容而保留；<code>build.rollupOptions</code> 是 <code>rolldownOptions</code> 的 alias。
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="spread">
+      <span class="label">二、Dev 请求管线：一次模块请求经过谁</span>
+      <div class="row">
+        <button class="ghost" @click="resetReq">重置</button>
+        <button @click="nextReq" :disabled="step >= reqStages.length - 1">下一步 →</button>
+      </div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <template v-for="(s, i) in reqStages" :key="s.name">
+        <span class="flow-step" :style="stepStyle(i)">{{ s.name }}</span>
+        <span class="flow-arrow" v-if="i < reqStages.length - 1">→</span>
+      </template>
+    </div>
+    <div style="margin-top:12px; background:#f7f8fa; border-radius:8px; padding:12px">
+      <div class="spread">
+        <strong>{{ reqCurrent.name }}</strong>
+        <span class="badge">{{ reqCurrent.file }}</span>
+      </div>
+      <p>{{ reqCurrent.detail }}</p>
+    </div>
+    <div class="tip">{{ reqHint }}</div>
+  </div>
+
+  <div class="panel">
+    <div class="spread" style="margin-bottom:8px">
+      <span class="label">三、HMR 传播：改一个文件，谁被更新</span>
+      <div class="row">
+        <label><input type="checkbox" v-model="selfAccept"> 变更模块自接受</label>
+        <label><input type="checkbox" v-model="parentAccept"> 父模块接受该依赖</label>
+        <label><input type="checkbox" v-model="circular"> 处于循环依赖</label>
+      </div>
+    </div>
+    <p class="demo-desc">模拟链路：<code>Button.tsx → Panel.tsx → App.tsx</code>，从上往下寻找 HMR boundary。</p>
+    <div class="log" style="margin-top:10px" v-html="hmrLog"></div>
+    <div class="spread" style="margin-top:10px">
+      <span class="label">结果</span>
+      <span class="badge" :class="hmrResult === 'full-reload' ? 'red' : 'green'">{{ hmrResult }}</span>
+    </div>
+    <div class="tip" v-if="hmrResult === 'full-reload'">
+      <code>propagateUpdate()</code> 返回 dead end —— 没有任何 boundary 能接住这次变更，只能整页刷新。
+    </div>
+    <div class="tip" v-else>
+      找到了 boundary，服务端发 <code>{ type: 'update', updates: [{ type: 'js-update', ... }] }</code>；浏览器用 <code>import('...?t=' + timestamp)</code> 重新加载。
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="spread">
+      <span class="label">四、配置兼容层：旧选项翻译过去</span>
+      <div class="row">
+        <button v-for="t in compatTabs" :key="t.id" :class="compatTab === t.id ? '' : 'ghost'" @click="compatTab = t.id">{{ t.label }}</button>
+      </div>
+    </div>
+    <table style="margin-top:10px">
+      <thead><tr><th>旧写法</th><th>新写法</th></tr></thead>
+      <tbody>
+        <tr v-for="m in currentCompat" :key="m.from">
+          <td><code>{{ m.from }}</code></td>
+          <td><code>{{ m.to }}</code></td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="hint" style="margin-top:10px">{{ compatHint }}</div>
+  </div>
+</div>
+
+<script>
+const { createApp, ref, computed } = Vue
+
+createApp({
+  setup() {
+    const version = ref(8)
+
+    const chains = {
+      7: [
+        { stage: '生产打包', tool: 'Rollup', src: 'rollup.rollup(inputOptions)', modern: false },
+        { stage: '依赖预构建', tool: 'esbuild', src: 'esbuild.build(...)', modern: false },
+        { stage: 'TS / JSX 转换', tool: 'esbuild', src: 'esbuild.transform()', modern: false },
+        { stage: 'JS 压缩', tool: 'esbuild', src: 'build.minify: "esbuild"', modern: false },
+        { stage: 'CSS 压缩', tool: 'esbuild', src: 'esbuild 处理', modern: false },
+        { stage: '配置加载', tool: 'esbuild', src: 'bundle-require + esbuild', modern: false },
+      ],
+      8: [
+        { stage: '生产打包', tool: 'Rolldown', src: "import('rolldown').rolldown()", modern: true },
+        { stage: '依赖预构建', tool: 'Rolldown', src: "scan() + rolldown() + bundle.write()", modern: true },
+        { stage: 'TS / JSX 转换', tool: 'Oxc', src: "transformSync() from rolldown/utils", modern: true },
+        { stage: 'JS 压缩', tool: 'Oxc minifier', src: 'build.minify: "oxc"', modern: true },
+        { stage: 'CSS 压缩', tool: 'Lightning CSS', src: 'lightningcss 依赖', modern: true },
+        { stage: '配置加载', tool: 'Rolldown', src: 'rolldown.config.ts', modern: true },
+      ],
+    }
+    const chainRows = computed(() => chains[version.value])
+
+    const reqStages = [
+      { name: 'rejectInvalid', file: 'server/index.ts', detail: '拒绝非法请求，随后是 CORS 与 hostValidation（防 DNS rebinding，HTTPS 跳过）。' },
+      { name: 'configureServer', file: 'server/index.ts', detail: '插件的 configureServer hook 在这里插入用户中间件；返回的 post hook 稍后执行。' },
+      { name: 'cachedTransform', file: 'server/middlewares.ts', detail: '非 bundledDev 下先过缓存转换中间件，命中则跳过整条 transform 管线。' },
+      { name: 'proxy / base', file: 'server/middlewares.ts', detail: '代理与 base 前缀处理；base 不为 / 时重写路径。' },
+      { name: 'servePublic', file: 'server/middlewares.ts', detail: '/public 下的文件原样服务，不经过任何转换。' },
+      { name: 'transform', file: 'transformRequest.ts', detail: '核心：environment.transformRequest(url) → 插件容器 resolveId → load → transform。' },
+      { name: 'oxc transform', file: 'plugins/oxc.ts', detail: 'transformWithOxc() 调 transformSync，把 TS/JSX 降级为 JS。' },
+      { name: 'importAnalysis', file: 'plugins/importAnalysis.ts', detail: '把裸模块 import 改写成 /node_modules/.vite/deps/xxx?v=hash，注入 createHotContext。' },
+      { name: 'response', file: 'server/index.ts', detail: '返回转换后的 ESM，浏览器逐个请求模块，不打包。' },
+    ]
+    const step = ref(0)
+    const reqCurrent = computed(() => reqStages[step.value])
+    const stepStyle = (i) => ({
+      background: i === step.value ? '#42b883' : i < step.value ? '#e3f7ed' : '#eef4ff',
+      color: i <= step.value && i !== step.value ? '#11844a' : i === step.value ? '#fff' : '#2f5fa8',
+    })
+    const reqHint = computed(() => step.value === 6
+      ? 'Vite 8 里这一步已经不是 esbuild，而是 Oxc —— 由 transformSync from rolldown/utils 暴露。'
+      : step.value === 7
+        ? '改写后的 URL 带 browserHash，来自依赖预构建的 metadata，保证缓存可靠失效。'
+        : '中间件顺序决定请求命运：public 在 transform 之前，所以永远不会被转换。')
+    function nextReq() { if (step.value < reqStages.length - 1) step.value++ }
+    function resetReq() { step.value = 0 }
+
+    const selfAccept = ref(false)
+    const parentAccept = ref(true)
+    const circular = ref(false)
+
+    const hmrAnalysis = computed(() => {
+      const lines = []
+      lines.push('<span class="dim">[vite] file changed: src/Button.tsx</span>')
+      lines.push('<span class="dim">[vite] hmr update /src/Button.tsx</span>')
+      lines.push('propagateUpdate(Button.tsx):')
+
+      if (selfAccept.value) {
+        lines.push('  <span class="hot">✓ isSelfAccepting → boundary = Button.tsx</span>')
+      } else if (parentAccept.value) {
+        lines.push('  Button.tsx: 不自接受，继续向上找 importer')
+        lines.push('  <span class="hot">✓ Panel.tsx acceptedHmrDeps.has(Button) → boundary = Panel.tsx</span>')
+      } else {
+        lines.push('  Button.tsx: 不自接受，Panel.tsx 也不接受该依赖')
+        lines.push('  App.tsx 是链路顶端，importers 为空')
+        lines.push('  <span style="color:#ff8a80">✗ dead end → full-reload</span>')
+      }
+
+      if (circular.value && (selfAccept.value || parentAccept.value)) {
+        lines.push('  <span style="color:#ff8a80">⚠ isWithinCircularImport = true → 客户端更新失败时回退 reload</span>')
+      }
+      return lines
+    })
+    const hmrLog = computed(() => hmrAnalysis.value.join('<br>'))
+    const hmrResult = computed(() => {
+      if (!selfAccept.value && !parentAccept.value) return 'full-reload'
+      return circular.value ? 'js-update（可能回退 reload）' : 'js-update'
+    })
+
+    const compatTabs = [
+      { id: 'oxc', label: 'esbuild → Oxc' },
+      { id: 'deps', label: 'esbuildOptions → Rolldown' },
+      { id: 'rollup', label: 'rollupOptions → Rolldown' },
+    ]
+    const compatTab = ref('oxc')
+    const compatMap = {
+      oxc: [
+        { from: 'esbuild.jsxInject', to: 'oxc.jsxInject' },
+        { from: 'esbuild.include / exclude', to: 'oxc.include / exclude' },
+        { from: "jsx: 'automatic'", to: "jsx: { runtime: 'automatic' }" },
+        { from: 'esbuild.jsxFactory', to: 'oxc.jsx.pragma' },
+        { from: 'esbuild.jsxFragment', to: 'oxc.jsx.pragmaFrag' },
+        { from: 'esbuild.jsxDev', to: 'oxc.jsx.development' },
+        { from: 'esbuild.jsxSideEffects', to: 'oxc.jsx.pure（取反）' },
+        { from: 'esbuild.define', to: 'oxc.define' },
+      ],
+      deps: [
+        { from: 'esbuildOptions.minify', to: 'rolldownOptions.output.minify' },
+        { from: 'esbuildOptions.treeShaking', to: 'rolldownOptions.treeshake' },
+        { from: 'esbuildOptions.define', to: 'rolldownOptions.transform.define' },
+        { from: 'esbuildOptions.loader[key]', to: 'rolldownOptions.moduleTypes[key]' },
+        { from: 'esbuildOptions.resolveExtensions', to: 'rolldownOptions.resolve.extensions' },
+        { from: 'esbuildOptions.mainFields', to: 'rolldownOptions.resolve.mainFields' },
+        { from: 'esbuildOptions.conditions', to: 'rolldownOptions.resolve.conditionNames' },
+        { from: 'esbuildOptions.preserveSymlinks', to: 'rolldownOptions.resolve.symlinks（取反）' },
+      ],
+      rollup: [
+        { from: 'build.rollupOptions', to: 'build.rolldownOptions（alias）' },
+        { from: 'worker.rollupOptions', to: 'worker.rolldownOptions（alias）' },
+        { from: 'renderChunk / generateBundle', to: 'hook 名保留，被 injectEnvironmentToHooks 包装' },
+        { from: 'onwarn', to: 'onLog（onRollupLog 兼容）' },
+        { from: 'chunk.modules', to: 'Vite 在包装层补的 getter' },
+        { from: '两者同时指定', to: 'rollupOptions 被忽略并告警' },
+      ],
+    }
+    const currentCompat = computed(() => compatMap[compatTab.value])
+    const compatHint = computed(() => ({
+      oxc: 'jsx 系列无法直接透传，convertEsbuildConfigToOxcConfig() 会做结构转换；banner / footer 不支持，需改用 transform 插件。',
+      deps: '无法转换的包括 legalComments、tsconfigRaw、ignoreAnnotations 等；esbuild 插件通过 convertEsbuildPluginToRolldownPlugin() 逐个转换。',
+      rollup: 'setupRollupOptionCompat() 把 rollupOptions 搬到 rolldownOptions；hook 名和 chunk.modules 都保留了，但底层 bundle 已是 RolldownBuild。',
+    })[compatTab.value])
+
+    return {
+      version, chainRows,
+      reqStages, step, reqCurrent, stepStyle, reqHint, nextReq, resetReq,
+      selfAccept, parentAccept, circular, hmrLog, hmrResult,
+      compatTabs, compatTab, currentCompat, compatHint,
+    }
+  },
+}).mount('#app')
+</script>
+</body>
+</html>

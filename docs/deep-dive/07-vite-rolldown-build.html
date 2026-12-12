@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="从调用上看，Vite 8 的 build() 和以前几乎一样——还是 rollupOptions、还是 renderChunk/generateBundle。但底层已经完全换血。这一篇钻进 build.ts、optimizer/index.ts 和 plugin 兼容层，看 Rolldown 到底在哪一步接管、插件 hook 怎么被包装、esbuild/Rollup 的旧选项如何被翻译成 Oxc/Rolldown 的配置，以及这些改动对升级意味着什么。">
+<title>07 · Vite 生产构建：Rolldown 接管之后 · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / 07 · Vite 生产构建：Rolldown 接管之后</div>
+  <div class="article-head">
+    <span class="badge dark">源码</span>
+    <h1>07 · Vite 生产构建：Rolldown 接管之后</h1>
+    <p class="digest">从调用上看，Vite 8 的 build() 和以前几乎一样——还是 rollupOptions、还是 renderChunk/generateBundle。但底层已经完全换血。这一篇钻进 build.ts、optimizer/index.ts 和 plugin 兼容层，看 Rolldown 到底在哪一步接管、插件 hook 怎么被包装、esbuild/Rollup 的旧选项如何被翻译成 Oxc/Rolldown 的配置，以及这些改动对升级意味着什么。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#一-build-入口与多环境编排">一、build()：入口与多环境编排</a><a href="#二-resolvebuildenvironmentoptions-默认值里的信号">二、resolveBuildEnvironmentOptions：默认值里的信号</a><a href="#三-buildenvironment-rolldown-在哪一步接管">三、buildEnvironment：Rolldown 在哪一步接管</a><a href="#resolverolldownoptions-input-与内部选项">resolveRolldownOptions：input 与内部选项</a><a href="#插件-hook-怎么被包装">插件 hook 怎么被包装</a><a href="#四-依赖预构建-scan-与-rolldown-两步">四、依赖预构建：scan 与 rolldown 两步</a><a href="#scan-ts-用-rolldown-experimental-找裸依赖">scan.ts：用 rolldown/experimental 找裸依赖</a><a href="#optimizer-index-ts-rolldown-生成预构建产物">optimizer/index.ts：rolldown() 生成预构建产物</a><a href="#rolldowndepplugin-ts-预构建专用插件">rolldownDepPlugin.ts：预构建专用插件</a><a href="#五-兼容层-旧配置是怎么被翻译的">五、兼容层：旧配置是怎么被翻译的</a><a href="#esbuild-oxc">esbuild.* → oxc.*</a><a href="#optimizedeps-esbuildoptions-rolldownoptions">optimizeDeps.esbuildOptions → rolldownOptions</a><a href="#rollupoptions-rolldownoptions">rollupOptions → rolldownOptions</a><a href="#六-构建链里没有-ast-吗">六、构建链里没有 AST 吗</a><a href="#七-小结">七、小结</a></aside>
+    <article class="markdown"><h1 id="07-vite-生产构建-rolldown-接管之后">07 · Vite 生产构建：Rolldown 接管之后</h1>
+<p>这一篇读三块源码：生产构建主链 <code class="inline">build.ts</code>、依赖预构建 <code class="inline">optimizer/index.ts</code>、以及把旧选项翻译过去的兼容层。核心问题是：Vite 8 保持了对外的插件 API 和配置形状，内部却把 Rollup 和 esbuild 都换掉了，它是怎么做到的？</p>
+<h2 id="一-build-入口与多环境编排">一、build()：入口与多环境编排</h2>
+<p>对外的 <code class="inline">build()</code> 非常薄：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export async function build(inlineConfig: InlineConfig = {}): Promise&lt;RollupOutput | RollupOutput[] | RollupWatcher&gt; {
+  const builder = await createBuilder(inlineConfig, true)
+  const environment = Object.values(builder.environments)[0]
+  if (!environment) throw new Error('No environment found')
+  return builder.build(environment)
+}</code></pre></div>
+<p>第二个参数 <code class="inline">true</code> 是 <code class="inline">useLegacyBuilder</code>——旧 API 只构建一个环境（SSR 构建选 <code class="inline">ssr</code>，否则选 <code class="inline">client</code>）。新的 <code class="inline">createBuilder()</code>（不带 true）支持多环境：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">for (const environmentName of Object.keys(config.environments)) {
+  let environmentConfig = config
+  if (!configBuilder.sharedConfigBuild) {
+    environmentConfig = await resolveConfigToBuild(inlineConfig, patchConfig, patchPlugins)
+  }
+  environmentConfigs.push([environmentName, environmentConfig])
+}
+
+await Promise.all(
+  environmentConfigs.map(async ([name, environmentConfig]) =&gt; {
+    const environment = await config.build.createEnvironment(name, environmentConfig)
+    await environment.init()
+    environments[name] = environment
+  }),
+)</code></pre></div>
+<p>每个环境独立解析配置、独立初始化，然后并发构建。<code class="inline">builder.buildApp()</code> 里还有个兜底：如果插件跑完没有任何环境被标记 <code class="inline">isBuilt</code>，就默认把全部环境构建一遍。</p>
+<p><code class="inline">buildApp</code> hook 的排序也值得看——它用 <code class="inline">order: 'post'</code> 决定 Vite 自己的默认构建插在哪：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">for (const p of config.getSortedPlugins('buildApp')) {
+  const hook = p.buildApp
+  if (!configBuilderBuildAppCalled &amp;&amp; typeof hook === 'object' &amp;&amp; hook.order === 'post') {
+    configBuilderBuildAppCalled = true
+    await configBuilder.buildApp(builder)
+  }
+  const handler = getPluginHookHandler(p, 'buildApp')
+  await handler.call(pluginContext, builder)
+}
+if (!configBuilderBuildAppCalled) {
+  await configBuilder.buildApp(builder)
+}</code></pre></div>
+<h2 id="二-resolvebuildenvironmentoptions-默认值里的信号">二、resolveBuildEnvironmentOptions：默认值里的信号</h2>
+<p>配置归一化时，几个默认值直接暴露了新工具链：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const merged = mergeWithDefaults(
+  {
+    cssCodeSplit: !raw.lib,
+    minify: consumer === 'server' || isBundledDev ? false : 'oxc',  // ← Oxc 压缩
+    rollupOptions: {},                                              // ← 兼容别名
+    rolldownOptions: undefined,                                     // ← 真配置
+    ssr: consumer === 'server',
+    emitAssets: consumer === 'client',
+    createEnvironment: (name, config) =&gt; new BuildEnvironment(name, config),
+  } satisfies BuildEnvironmentOptions,
+  raw,
+)
+
+setupRollupOptionCompat(merged)   // ← 把 rollupOptions 搬到 rolldownOptions
+
+merged.rolldownOptions = {
+  platform: consumer === 'client' || isSsrTargetWebworkerEnvironment ? 'browser' : 'node',
+  ...merged.rolldownOptions,
+}</code></pre></div>
+<p><code class="inline">minify</code> 默认从 esbuild 变成 <code class="inline">'oxc'</code>；<code class="inline">true</code> 会被归一成 <code class="inline">'oxc'</code>，字符串 <code class="inline">'false'</code> 归一成 <code class="inline">false</code>。关闭压缩时用的是 <code class="inline">'dce-only'</code>（只做 Dead Code Elimination，不 mangle），这是 Rolldown 特有的模式。</p>
+<p>类型定义把兼容关系写得很直白：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">/** Alias to `rolldownOptions` */
+rollupOptions?: RolldownOptions
+/** Will be merged with internal rolldown options. */
+rolldownOptions?: RolldownOptions</code></pre></div>
+<h2 id="三-buildenvironment-rolldown-在哪一步接管">三、buildEnvironment：Rolldown 在哪一步接管</h2>
+<p>真正的构建发生在 <code class="inline">buildEnvironment(environment)</code>：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const chunkMetadataMap = new ChunkMetadataMap()
+const rolldownOptions = resolveRolldownOptions(environment, chunkMetadataMap)
+
+const { rolldown } = await import('rolldown')
+startTime = Date.now()
+bundle = await rolldown(rolldownOptions)   // ← 内核换成了 Rolldown
+
+const res: RolldownOutput[] = []
+for (const output of arraify(rolldownOptions.output!)) {
+  res.push(await bundle[options.write ? 'write' : 'generate'](output))
+}
+
+for (const output of res) {
+  for (const chunk of output.output) {
+    injectChunkMetadata(chunkMetadataMap, chunk)
+  }
+}</code></pre></div>
+<p>对比一下迁移前后最核心的两行：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">// Vite 7 及以前
+const { rollup } = await import('rollup')
+bundle = await rollup(inputOptions)
+
+// Vite 8
+const { rolldown } = await import('rolldown')
+bundle = await rolldown(rolldownOptions)</code></pre></div>
+<p><code class="inline">write</code> / <code class="inline">generate</code> 的方法名保留了 Rollup 风格，所以上层的产物处理代码基本不用动。<code class="inline">finally</code> 里统一 <code class="inline">await bundle.close()</code>。watch 模式也从 <code class="inline">import('rollup').watch()</code> 换成 <code class="inline">import('rolldown').watch()</code>，事件名还是 <code class="inline">BUNDLE_START</code> / <code class="inline">BUNDLE_END</code> / <code class="inline">ERROR</code>。</p>
+<h3 id="resolverolldownoptions-input-与内部选项">resolveRolldownOptions：input 与内部选项</h3>
+<p><code class="inline">resolveRolldownOptions()</code> 负责把 Vite 配置拼成 Rolldown 配置。entry 的来源按优先级排：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const input = libOptions
+  ? options.rolldownOptions.input ||
+    (typeof libOptions.entry === 'string' ? resolve(libOptions.entry)
+     : Array.isArray(libOptions.entry) ? libOptions.entry.map(resolve)
+     : Object.fromEntries(Object.entries(libOptions.entry!).map(([alias, file]) =&gt; [alias, resolve(file)])))
+  : typeof options.ssr === 'string'
+    ? resolve(options.ssr)
+    : options.rolldownOptions.input || (topLevelInput ?? resolve('index.html'))</code></pre></div>
+<p>默认入口是 <code class="inline">index.html</code>；lib 模式用 <code class="inline">build.lib.entry</code>；SSR 字符串入口单独处理。SSR 时禁止用 HTML 作为输入。</p>
+<p>最终组装的 rolldownOptions 里有几处是 Vite 特有的：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const rolldownOptions: RolldownOptions = {
+  preserveEntrySignatures: ssr ? 'allow-extension' : libOptions ? 'strict' : false,
+  ...options.rolldownOptions,
+  input,
+  plugins,                        // 包装过的 Vite 插件
+  onLog(level, log) { onRollupLog(level, log, environment) },
+
+  transform: {
+    target: options.target === false ? undefined : options.target,
+    ...options.rolldownOptions.transform,
+    define: {
+      ...options.rolldownOptions.transform?.define,
+      'process.env.NODE_ENV': 'process.env.NODE_ENV',  // 禁止 Rolldown 替换，交给 Vite define 插件
+    },
+  },
+  moduleTypes: {
+    ...options.rolldownOptions.moduleTypes,
+    '.css': 'js',                 // CSS 暂时当 JS 模块类型处理
+  },
+  experimental: {
+    ...options.rolldownOptions.experimental,
+    viteMode: true,               // 打开 Rolldown 的 Vite 专用模式
+    chunkImportMap: options.chunkImportMap ? { ... } : ...,
+  },
+}</code></pre></div>
+<p>三个关键点：</p>
+<ol>
+<li><strong><code class="inline">process.env.NODE_ENV</code> 故意保留</strong>，让 Vite 自己的 define 插件按环境处理，避免 Rolldown 提前替换掉。</li>
+<li><strong><code class="inline">'.css': 'js'</code></strong> 是临时方案，源码里带 TODO：等 Rolldown 的 CSS 支持成熟后移除。</li>
+<li><strong><code class="inline">viteMode: true</code></strong> 打开 Rolldown 为 Vite 准备的实验模式，<code class="inline">chunkImportMap</code> 就是搭在它上面的新特性——用 import map 避免叶子 chunk 变化导致的 hash 级联。</li>
+</ol>
+<p>输出选项 <code class="inline">buildOutputOptions()</code> 里，<code class="inline">minify: 'oxc'</code> 会被翻译成 Oxc minifier 的配置；lib 且 ES/ESM 格式时用 <code class="inline">compress + mangle</code> 但关掉 codegen 空白压缩，避免影响库的使用方。</p>
+<h3 id="插件-hook-怎么被包装">插件 hook 怎么被包装</h3>
+<p>Vite 不能把插件原样交给 Rolldown——hook 需要 <code class="inline">environment</code> 上下文，chunk 需要 <code class="inline">viteMetadata</code>。所以每个插件都被 clone 并包装：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const plugins = environment.plugins.map((p) =&gt;
+  injectEnvironmentToHooks(environment, chunkMetadataMap, p),
+)</code></pre></div>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const clone: Plugin = Object.assign(
+  Object.create(Object.getPrototypeOf(plugin)), plugin,
+)
+for (const hook of Object.keys(clone) as RollupPluginHooks[]) {
+  switch (hook) {
+    case 'resolveId':
+      clone[hook] = wrapEnvironmentResolveId(environment, resolveId, plugin.name); break
+    case 'load':
+      clone[hook] = wrapEnvironmentLoad(environment, load, plugin.name); break
+    case 'transform':
+      clone[hook] = wrapEnvironmentTransform(environment, transform, plugin.name); break
+    default:
+      if (ROLLUP_HOOKS.includes(hook)) {
+        (clone as any)[hook] = wrapEnvironmentHook(environment, chunkMetadataMap, plugin, hook)
+      }
+  }
+}</code></pre></div>
+<p><code class="inline">wrapEnvironmentHook()</code> 在不同 hook 里注入 metadata：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">if (hookName === 'renderChunk') injectChunkMetadata(chunkMetadataMap, args[1], true)
+if (hookName === 'augmentChunkHash') injectChunkMetadata(chunkMetadataMap, args[0])
+if (hookName === 'generateBundle' || hookName === 'writeBundle') {
+  for (const chunk of Object.values(args[1] as OutputBundle)) {
+    injectChunkMetadata(chunkMetadataMap, chunk)
+  }
+}</code></pre></div>
+<p><code class="inline">injectChunkMetadata()</code> 用 <code class="inline">Object.defineProperty</code> 而不是直接赋值，避免被 Rolldown 判定为对象发生变化，同时提供 <code class="inline">modules</code> getter：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">Object.defineProperty(chunk, 'viteMetadata', { value: chunkMetadataMap.get(chunk), enumerable: true })
+if (chunk.type === 'chunk') {
+  Object.defineProperty(chunk, 'modules', {
+    get() { return chunk.viteMetadata!.__modules },
+    enumerable: true,
+  })
+}</code></pre></div>
+<p>这就是为什么你的插件里还能写 <code class="inline">chunk.modules</code> —— 它不是 Rolldown 提供的，是 Vite 在包装层补上的。</p>
+<h2 id="四-依赖预构建-scan-与-rolldown-两步">四、依赖预构建：scan 与 rolldown 两步</h2>
+<p>开发期的依赖预构建在 Vite 8 也彻底 Rolldown 化了。分两个文件。</p>
+<h3 id="scan-ts-用-rolldown-experimental-找裸依赖">scan.ts：用 rolldown/experimental 找裸依赖</h3>
+<p>扫描器的第一行就说明了变化：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">import { scan } from 'rolldown/experimental'
+import { transformSync } from 'rolldown/utils'</code></pre></div>
+<p><code class="inline">ScanEnvironment</code> 是一个专用的轻量环境：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export class ScanEnvironment extends BaseEnvironment {
+  mode = 'scan' as const
+  get pluginContainer(): EnvironmentPluginContainer { ... }
+  async init() {
+    this._pluginContainer = await createEnvironmentPluginContainer(
+      this, this.plugins, undefined, false,
+    )
+  }
+}</code></pre></div>
+<p><code class="inline">devToScanEnvironment()</code> 把 dev 环境投影成 scan 环境，限制它访问模块图和 server。Vite 7 时代这里用的是 esbuild 的 scanner；现在交给 Rolldown 的 <code class="inline">scan()</code>，它把解析和 import 提取都交给 Oxc，和主构建共用同一套语义。</p>
+<h3 id="optimizer-index-ts-rolldown-生成预构建产物">optimizer/index.ts：rolldown() 生成预构建产物</h3>
+<p><code class="inline">createDepsOptimizer()</code> 负责编排（缓存、发现、防抖、提交），真正打包的是 <code class="inline">runOptimizeDeps()</code>。证据非常直接：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">import { rolldown } from 'rolldown'
+
+async function build() {
+  const bundle = await rolldown({
+    ...rolldownOptions,
+    input: flatIdDeps,
+    logLevel: 'silent',
+    plugins,
+    platform,
+    transform: {
+      target: ESBUILD_BASELINE_WIDELY_AVAILABLE_TARGET,
+      ...rolldownOptions.transform,
+      define,
+    },
+    resolve: {
+      extensions: ['.tsx', '.ts', '.jsx', '.js', '.css', '.json'],
+      ...rolldownOptions.resolve,
+    },
+    moduleTypes: { '.css': 'js', ...rolldownOptions.moduleTypes },
+  })
+
+  return await bundle.write({
+    ...rolldownOptions.output,
+    format: 'esm',
+    sourcemap: 'hidden',
+    dir: processingCacheDir,
+    entryFileNames: '[name].js',
+  })
+}</code></pre></div>
+<p>几个细节：</p>
+<ul>
+<li><code class="inline">flatIdDeps</code> 是把依赖 id 用 <code class="inline">flattenId()</code> 扁平化后的 entry 映射（<code class="inline">foo/bar</code> → <code class="inline">foo_bar</code>），避免嵌套路径做 entry 名；</li>
+<li>产物固定是 ESM，<code class="inline">sourcemap: 'hidden'</code>；</li>
+<li>先写到临时目录 <code class="inline">deps_temp_&lt;hash&gt;</code>，commit 时用 rename 原子替换正式目录 <code class="inline">node_modules/.vite/deps</code>；</li>
+<li>CJS 依赖通过 <code class="inline">needsInterop()</code> 判定是否需要 interop，结果写进 <code class="inline">_metadata.json</code>。</li>
+</ul>
+<p>编辑器的编排层也很有意思。冷启动时它会等静态 import 爬完再优化，减少整页刷新：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">environment.waitForRequestsIdle().then(onCrawlEnd)</code></pre></div>
+<p>运行中发现新依赖走 <code class="inline">registerMissingImport()</code>，然后 100ms 防抖重跑：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const debounceMs = 100
+function debouncedProcessing(timeout = debounceMs) {
+  if (debounceProcessingHandle) clearTimeout(debounceProcessingHandle)
+  debounceProcessingHandle = setTimeout(() =&gt; {
+    enqueuedRerun = rerun
+    if (!currentlyProcessing) enqueuedRerun()
+  }, timeout)
+}</code></pre></div>
+<p>优化完成后比较 <code class="inline">hash</code>、<code class="inline">fileHash</code> 和 <code class="inline">needsInterop</code>，有变化就 <code class="inline">invalidateAll()</code> + <code class="inline">full-reload</code>。</p>
+<h3 id="rolldowndepplugin-ts-预构建专用插件">rolldownDepPlugin.ts：预构建专用插件</h3>
+<p>这个文件导出的是 <code class="inline">RolldownPlugin[]</code>，处理三类问题：</p>
+<ol>
+<li><strong>资源和非 JS 文件</strong>：<code class="inline">vite:dep-pre-bundle-assets</code> 用 filter 匹配扩展名，<code class="inline">require('./foo.css')</code> 需要转成 import 形式（注释里还留着 esbuild 时代的行为差异说明）；</li>
+<li><strong>browser external / 可选 peer 依赖</strong>：用 namespace 隔离，加载时返回带 Proxy 的 CJS stub，浏览器端访问会打印警告——注释解释了为什么 Proxy 要放在 prototype 上（esbuild 的 CJS→ESM 流程会先 <code class="inline">Object.create(getPrototypeOf(module.exports))</code>）；</li>
+<li><strong>new URL(..., import.meta.url)</strong>：用 <code class="inline">MagicString</code> 改写相对路径，并特意加 <code class="inline">'' +</code> 前缀绕开 Rolldown 的 transform（源码引用了 rolldown issue #2745）。</li>
+</ol>
+<p>这些插件大量使用新的 hook filter 语法：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">resolveId: {
+  filter: { id: /^[#\w@][^:]/ },
+  async handler(id, importer, options) { ... }
+}</code></pre></div>
+<p>这是 Rolldown 引入的特性：把过滤条件声明在 hook 对象上，让 Rust 侧提前判断是否要跨语言边界调用 JS 插件，减少通信开销。</p>
+<h2 id="五-兼容层-旧配置是怎么被翻译的">五、兼容层：旧配置是怎么被翻译的</h2>
+<p>Vite 8 的兼容层分布在几处，用一个统一的心智模型理解：<strong>声明式字段映射 + 废弃告警 + 少量专用插件</strong>。</p>
+<h3 id="esbuild-oxc">esbuild.<em> → oxc.</em></h3>
+<p><code class="inline">convertEsbuildConfigToOxcConfig()</code> 在 <code class="inline">plugins/oxc.ts</code> 里：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">if (esbuildTransformOptions.jsx === 'preserve') {
+  oxcOptions.jsx = 'preserve'
+} else {
+  const jsxOptions: OxcJsxOptions = {}
+  switch (esbuildTransformOptions.jsx) {
+    case 'automatic':
+      jsxOptions.runtime = 'automatic'
+      if (esbuildTransformOptions.jsxImportSource) jsxOptions.importSource = esbuildTransformOptions.jsxImportSource
+      break
+    case 'transform':
+      jsxOptions.runtime = 'classic'
+      if (esbuildTransformOptions.jsxFactory) jsxOptions.pragma = esbuildTransformOptions.jsxFactory
+      if (esbuildTransformOptions.jsxFragment) jsxOptions.pragmaFrag = esbuildTransformOptions.jsxFragment
+      break
+  }
+  if (esbuildTransformOptions.jsxDev !== undefined) jsxOptions.development = esbuildTransformOptions.jsxDev
+  if (esbuildTransformOptions.jsxSideEffects !== undefined) jsxOptions.pure = !esbuildTransformOptions.jsxSideEffects
+  oxcOptions.jsx = jsxOptions
+}
+if (esbuildTransformOptions.define) oxcOptions.define = esbuildTransformOptions.define</code></pre></div>
+<p>映射关系一览：</p>
+<div class="table-wrap"><table><thead><tr><th>esbuild 选项</th><th>Oxc 选项</th></tr></thead><tbody><tr><td><code class="inline">jsxInject</code> / <code class="inline">include</code> / <code class="inline">exclude</code></td><td>同名保留</td></tr><tr><td><code class="inline">jsx: 'preserve'</code></td><td><code class="inline">jsx: 'preserve'</code></td></tr><tr><td><code class="inline">jsx: 'automatic'</code></td><td><code class="inline">jsx: { runtime: 'automatic' }</code></td></tr><tr><td><code class="inline">jsxFactory</code> / <code class="inline">jsxFragment</code></td><td><code class="inline">jsx.pragma</code> / <code class="inline">jsx.pragmaFrag</code></td></tr><tr><td><code class="inline">jsxImportSource</code></td><td><code class="inline">jsx.importSource</code></td></tr><tr><td><code class="inline">jsxDev</code> / <code class="inline">jsxSideEffects</code></td><td><code class="inline">jsx.development</code> / <code class="inline">jsx.pure</code>（取反）</td></tr><tr><td><code class="inline">define</code></td><td><code class="inline">define</code></td></tr><tr><td><code class="inline">banner</code> / <code class="inline">footer</code></td><td>不支持，告警建议改用 transform 插件</td></tr></tbody></table></div>
+<p>Oxc 转换插件本体也在这里：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export async function transformWithOxc(code, filename, options, inMap, config, watcher) {
+  const result = transformSync(filename, code, resolvedOptions, getTSConfigResolutionCache(config))
+  if (result.errors.length &gt; 0) { /* 拼错误信息，抛出 */ }
+  return result
+}</code></pre></div>
+<p><code class="inline">transformSync</code> 来自 <code class="inline">rolldown/utils</code>——这是 Oxc transformer 通过 Rolldown 包暴露给 JS 层的入口。</p>
+<h3 id="optimizedeps-esbuildoptions-rolldownoptions">optimizeDeps.esbuildOptions → rolldownOptions</h3>
+<p><code class="inline">config.ts</code> 里的 <code class="inline">resolveDepOptimizationOptions()</code> 做字段搬运，同时打印明确告警：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">logger.warn(colors.yellow(
+  `You or a plugin you are using have set \`optimizeDeps.esbuildOptions\` ` +
+  `but this option is now deprecated. Vite now uses Rolldown to optimize the dependencies. ` +
+  `Please use \`optimizeDeps.rolldownOptions\` instead.`,
+))</code></pre></div>
+<p>映射表：</p>
+<div class="table-wrap"><table><thead><tr><th>esbuildOptions</th><th>rolldownOptions</th></tr></thead><tbody><tr><td><code class="inline">minify</code></td><td><code class="inline">output.minify</code></td></tr><tr><td><code class="inline">treeShaking</code></td><td><code class="inline">treeshake</code></td></tr><tr><td><code class="inline">define</code></td><td><code class="inline">transform.define</code></td></tr><tr><td><code class="inline">loader[key]</code></td><td><code class="inline">moduleTypes[key]</code></td></tr><tr><td><code class="inline">preserveSymlinks</code></td><td><code class="inline">resolve.symlinks = !preserveSymlinks</code></td></tr><tr><td><code class="inline">resolveExtensions</code></td><td><code class="inline">resolve.extensions</code></td></tr><tr><td><code class="inline">mainFields</code></td><td><code class="inline">resolve.mainFields</code></td></tr><tr><td><code class="inline">conditions</code></td><td><code class="inline">resolve.conditionNames</code></td></tr><tr><td><code class="inline">keepNames</code></td><td><code class="inline">output.keepNames</code></td></tr><tr><td><code class="inline">platform</code></td><td><code class="inline">platform</code></td></tr></tbody></table></div>
+<p>源码里还诚实列出了<strong>无法转换</strong>的选项：jsx 系列（归 Oxc）、<code class="inline">tsconfigRaw</code>、<code class="inline">legalComments</code>、<code class="inline">ignoreAnnotations</code> 等，以及"能转但不值得"的长尾（<code class="inline">drop</code>、<code class="inline">mangleProps</code>、<code class="inline">charset</code> 等）。esbuild 插件通过 <code class="inline">convertEsbuildPluginToRolldownPlugin()</code> 逐个转换后追加到 <code class="inline">rolldownOptions.plugins</code>。</p>
+<h3 id="rollupoptions-rolldownoptions">rollupOptions → rolldownOptions</h3>
+<p>入口在 <code class="inline">config.ts</code>：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">let config = inlineConfig
+config.build ??= {}
+setupRollupOptionCompat(config.build)
+config.worker ??= {}
+setupRollupOptionCompat(config.worker)</code></pre></div>
+<p>函数本体在 <code class="inline">utils.ts</code>，负责把 <code class="inline">rollupOptions</code> 搬到 <code class="inline">rolldownOptions</code>。如果插件同时返回两个字段，<code class="inline">runConfigHook()</code> 会告警并忽略旧字段：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">if (hasBothRollupOptionsAndRolldownOptions(res)) {
+  context.warn(
+    `Both \`rollupOptions\` and \`rolldownOptions\` were specified by ${JSON.stringify(p.name)} plugin. ` +
+    `\`rollupOptions\` specified by that plugin will be ignored.`,
+  )
+}</code></pre></div>
+<p><code class="inline">nativeConfigCompat.ts</code> 里还有一套有意思的东西：它用 <code class="inline">parseSync</code> from <code class="inline">rolldown/utils</code> 解析 <code class="inline">vite.config.ts</code>，再用 <code class="inline">estree-walker</code> 和 <code class="inline">periscopic</code> 的 <code class="inline">analyze()</code> 分析，找出 <code class="inline">configLoader: 'native'</code> 不支持的写法：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">type NativeConfigIncompatibilityType =
+  | 'dirname' | 'filename' | 'extensionless-import'
+  | 'directory-index-import' | 'json-without-attributes'
+  | 'json-named-import' | 'esm-syntax-in-cjs'</code></pre></div>
+<p>比如用 <code class="inline">__dirname</code> 会提示改用 <code class="inline">import.meta.dirname</code>，JSON import 没带 <code class="inline">with { type: 'json' }</code> 会提示补上。这说明 Vite 正在把配置加载也推向 Node 原生 ESM，并用 AST 分析提前给出可操作的迁移建议。</p>
+<h2 id="六-构建链里没有-ast-吗">六、构建链里没有 AST 吗</h2>
+<p>延续上一篇讨论过的话题：Vite 的 <code class="inline">build.ts</code>、<code class="inline">optimizer/index.ts</code> 本体依然<strong>不手写 AST 遍历</strong>，它们做的是配置和对象编排。但这一卷里有两个地方真的碰 AST：</p>
+<ul>
+<li><code class="inline">plugins/oxc.ts</code>：通过 <code class="inline">transformSync</code> 把源码交给 Oxc parser/transformer；</li>
+<li><code class="inline">nativeConfigCompat.ts</code>：用 <code class="inline">parseSync</code> 拿到 ESTree AST，再用 <code class="inline">estree-walker</code> 遍历 import 声明、<code class="inline">periscopic.analyze()</code> 找自由变量（判断 <code class="inline">__dirname</code>）。</li>
+</ul>
+<p>后者是 Vite 仓库里少见的"自己在 JS 层走 AST"的例子，目的不是转换代码，而是为了给配置加载器的迁移做静态诊断。</p>
+<h2 id="七-小结">七、小结</h2>
+<ul>
+<li><code class="inline">build()</code> 保持旧签名，但 <code class="inline">createBuilder</code> 已支持多环境并发构建；<code class="inline">buildApp</code> hook 用 post 顺序控制 Vite 默认构建的位置</li>
+<li>生产构建的核心两行从 <code class="inline">rollup(inputOptions)</code> 变成 <code class="inline">rolldown(rolldownOptions)</code>；write/generate 接口、hook 名都保留</li>
+<li>插件通过 <code class="inline">injectEnvironmentToHooks()</code> 被 clone 包装，注入 environment 和 <code class="inline">chunk.viteMetadata</code>；<code class="inline">chunk.modules</code> 是 Vite 补的 getter</li>
+<li>依赖预构建用 <code class="inline">rolldown/experimental</code> 的 <code class="inline">scan</code> 找依赖、<code class="inline">rolldown()</code> 打成 ESM，产物写临时目录再原子替换</li>
+<li>兼容层把 esbuild 选项映射到 Oxc、esbuildOptions 映射到 rolldownOptions、rollupOptions 作为 alias；无法转换的选项都有明确告警</li>
+<li><code class="inline">nativeConfigCompat</code> 用 AST 静态分析配置文件的原生 ESM 兼容性，是 Vite 自己走 AST 的少数场景</li>
+</ul>
+<p>至此 Vite 三篇结束。路线图上下一个是 Rsbuild / Rspack——现有的 15 篇 Rsbuild 文章会作为 R / S 卷直接承接，之后补 Oxc 与 Rolldown 的底层原理篇。</p><div class="article-nav">
+    <a class="prev" href="../deep-dive/06-vite-dev-server-hmr.html">← 06 · Vite dev server 与 HMR：从请求到热更新</a>
+    <a class="next" href="../deep-dive/01-what-is-rsbuild.html">01 · 认识 Rsbuild：它到底解决了什么问题 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>
