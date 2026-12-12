@@ -2,7 +2,7 @@
 
 一份从全局概念到源码架构的中文教程：先建立构建系统的心智模型，再横向对比代表工具，最后逐个深入源码架构。
 
-站点已通过 GitHub Pages 发布：`https://pengqinping.github.io/Blog-rsbuild/`
+站点已通过 GitHub Pages 发布：`https://pengqinping.github.io/Blog-build-system/`
 
 ## 内容结构
 
