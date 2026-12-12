@@ -7,6 +7,7 @@ summary: 以 Webpack 5.113.0 的 Compiler.js 为主线，讲清 run/watch 入口
 digest: Webpack 在 2026 年更多是「参照系」——Vite、Rspack、Rsbuild 的很多设计都是在对它做取舍。理解 Webpack 的 compiler / compilation / Tapable 模型，能让你看懂后来者为什么要那样设计。本文基于 Webpack 5.113.0 的真实源码，沿 Compiler.js 走一遍 run/watch → compile → emit 的完整链路，并讲清 hook 体系与 child compiler。
 demo: demos/16-webpack-lab.html
 demoTitle: Webpack 生命周期时间线：run → compile → emit
+group: bundler
 ---
 
 # 12 · Webpack 源码解析：compiler、compilation 与 Tapable

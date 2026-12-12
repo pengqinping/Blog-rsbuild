@@ -8,6 +8,7 @@ summary: 按 base / source / output / html / server / dev / performance / tools 
 digest: Rsbuild 的配置是「语义化」的：你描述想要什么，而不是描述 loader 规则。本文逐组讲解高频配置项、合并规则，并配一个可交互的配置实验台。
 demo: demos/01-config-lab.html
 demoTitle: 配置实验台：从 Rsbuild 配置到 Rspack 配置
+group: build-tool
 ---
 
 # 03 · 核心配置详解与配置实验台

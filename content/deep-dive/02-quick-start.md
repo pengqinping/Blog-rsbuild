@@ -6,6 +6,7 @@ order: 12
 level: 基础
 summary: 用 create-rsbuild 初始化项目，认识目录结构、配置文件和 dev/build/preview 三条命令。
 digest: 从零创建 Rsbuild 项目，写第一份 rsbuild.config.ts，理解 npm scripts 背后的命令，并知道产物在哪里、怎么预览。
+group: build-tool
 ---
 
 # 02 · 快速上手：五分钟跑通第一个项目

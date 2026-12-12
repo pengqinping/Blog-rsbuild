@@ -7,6 +7,7 @@ summary: Rolldown 用 Rust 重写 Rollup 的模块打包能力，三阶段 scan 
 digest: Vite 8 最大的变化是把过去 esbuild + Rollup 两套内核合并成 Rolldown。本文以 Rolldown 1.5.0 为准，从 package.json 与 crates 结构切入，讲清它的定位（兼容 Rollup API）、三阶段架构（scan / link / generate）、与 Oxc 的上下游关系、以及为什么这是 Vite 的自然演进而不是推倒重来。下一篇逐阶段钻进真实源码。
 demo: demos/15-rolldown-lab.html
 demoTitle: Rolldown 三阶段流水线：scan / link / generate
+group: bundler
 ---
 
 # 10 · Rolldown 架构总览：Vite 8 的统一内核

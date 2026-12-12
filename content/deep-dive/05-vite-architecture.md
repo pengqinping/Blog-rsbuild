@@ -8,6 +8,7 @@ summary: 从依赖清单看 Vite 8 的真实架构：Rolldown 统一内核、Oxc
 digest: Vite 8 是 Vite 历史上最大的一次架构改动——它把过去 esbuild + Rollup 两套内核合并成一套 Rolldown。本文以 8.4.2 为准，从 package.json 的依赖变化出发，讲清 Vite 现在到底由哪些层组成、dev 和 build 两条链分别调用谁、Environment 是什么，以及为什么这次迁移能带来 10–30 倍的构建提速。这是后两篇源码细读的地图。
 demo: demos/12-vite-lab.html
 demoTitle: Vite 工具链实验室：三条链与各层工具
+group: build-tool
 ---
 
 # 05 · Vite 8：从双 bundler 到统一 Rust 工具链

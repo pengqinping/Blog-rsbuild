@@ -17,9 +17,9 @@
   </nav>
 </header>
 <main class="article">
-  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / 07 · Vite 生产构建：Rolldown 接管之后</div>
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / <a href="../deep-dive/index.html#deep-dive-build-tool">构建工具 · Build Tool</a> / 07 · Vite 生产构建：Rolldown 接管之后</div>
   <div class="article-head">
-    <span class="badge dark">源码</span>
+    <span class="badge green">构建工具</span>
     <h1>07 · Vite 生产构建：Rolldown 接管之后</h1>
     <p class="digest">从调用上看，Vite 8 的 build() 和以前几乎一样——还是 rollupOptions、还是 renderChunk/generateBundle。但底层已经完全换血。这一篇钻进 build.ts、optimizer/index.ts 和 plugin 兼容层，看 Rolldown 到底在哪一步接管、插件 hook 怎么被包装、esbuild/Rollup 的旧选项如何被翻译成 Oxc/Rolldown 的配置，以及这些改动对升级意味着什么。</p>
   </div>

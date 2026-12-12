@@ -17,9 +17,9 @@
   </nav>
 </header>
 <main class="article">
-  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / 04 · Rollup 源码细读：模块图、Tree Shaking 与 Chunk</div>
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / <a href="../deep-dive/index.html#deep-dive-bundler">打包器 · Bundler</a> / 04 · Rollup 源码细读：模块图、Tree Shaking 与 Chunk</div>
   <div class="article-head">
-    <span class="badge dark">源码</span>
+    <span class="badge blue">打包器</span>
     <h1>04 · Rollup 源码细读：模块图、Tree Shaking 与 Chunk</h1>
     <p class="digest">这篇接上一卷的接口层，按真实调用链往下走。你会看到 Rollup 为什么用&quot;悲观默认 + 反复迭代&quot;做 Tree Shaking，为什么入口导出要等到第二轮才 include，以及动态 import 场景下如何通过交集 / 并集计算&quot;加载时一定已在内存里的代码&quot;。</p>
   </div>
@@ -299,7 +299,7 @@ C: 0b01 → chunk C</code></pre></div>
       → finalisers[format] → generateBundle → writeBundle → closeBundle</code></pre></div>
 <p>对照 esbuild 的一句话总结：<strong>esbuild 把"快"做成架构目标，Rollup 把"准"和"可扩展"做成架构目标</strong>。前者是并行编译管线，后者是语义分析 + 插件契约；Vite 8 用 Rolldown 想把两者合并，这正是我们后面要专门讲的一篇。</p><div class="article-nav">
     <a class="prev" href="../deep-dive/03-rollup-architecture.html">← 03 · Rollup：架构总览与插件契约</a>
-    <a class="next" href="../deep-dive/05-vite-architecture.html">05 · Vite 8：从双 bundler 到统一 Rust 工具链 →</a>
+    <a class="next" href="../deep-dive/10-rolldown-architecture.html">10 · Rolldown 架构总览：Vite 8 的统一内核 →</a>
   </div></article>
   </div>
 </main>

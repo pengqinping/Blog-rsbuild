@@ -8,6 +8,7 @@ summary: 从版本与依赖看 Rollup 4 的真实架构：原生 parser、三阶
 digest: Rollup 常被称为"Tree Shaking 的发明者"，但很多人对它的印象还停留在 acorn 时代。本文以 4.70.2 为准，讲清 Rollup 4 把 parser 迁到 Rust 之后的结构、Graph/ModuleLoader/Module/Chunk 的职责边界，以及 build 与 output 两套 hook 为什么必须分开。这是读懂源码细节篇的前提。
 demo: demos/11-rollup-lab.html
 demoTitle: Rollup 双阶段实验室：Hook 时机与 chunk 分配
+group: bundler
 ---
 
 # 03 · Rollup：架构总览与插件契约

@@ -17,9 +17,9 @@
   </nav>
 </header>
 <main class="article">
-  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / 10 · Rolldown 架构总览：Vite 8 的统一内核</div>
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / <a href="../deep-dive/index.html#deep-dive-bundler">打包器 · Bundler</a> / 10 · Rolldown 架构总览：Vite 8 的统一内核</div>
   <div class="article-head">
-    <span class="badge dark">源码</span>
+    <span class="badge blue">打包器</span>
     <h1>10 · Rolldown 架构总览：Vite 8 的统一内核</h1>
     <p class="digest">Vite 8 最大的变化是把过去 esbuild + Rollup 两套内核合并成 Rolldown。本文以 Rolldown 1.5.0 为准，从 package.json 与 crates 结构切入，讲清它的定位（兼容 Rollup API）、三阶段架构（scan / link / generate）、与 Oxc 的上下游关系、以及为什么这是 Vite 的自然演进而不是推倒重来。下一篇逐阶段钻进真实源码。</p>
   </div>
@@ -124,7 +124,7 @@ Oxc     负责「模块内部」：parse / semantic / transform / minify / codeg
     <iframe class="demo-frame" src="../demos/15-rolldown-lab.html" title="Rolldown 三阶段流水线：scan / link / generate" loading="lazy"></iframe>
     <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
   </section><div class="article-nav">
-    <a class="prev" href="../deep-dive/09-oxc-internals.html">← 09 · Oxc 源码细读：parser、semantic、transformer 与 minifier</a>
+    <a class="prev" href="../deep-dive/04-rollup-internals.html">← 04 · Rollup 源码细读：模块图、Tree Shaking 与 Chunk</a>
     <a class="next" href="../deep-dive/11-rolldown-internals.html">11 · Rolldown 源码细读：scan、link 与 generate 三阶段 →</a>
   </div></article>
   </div>

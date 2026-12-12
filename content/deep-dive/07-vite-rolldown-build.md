@@ -6,6 +6,7 @@ order: 7
 level: 进阶
 summary: 逐段读 build.ts、optimizer/index.ts 与配置兼容层，讲清 Vite 8 如何用 Rolldown 完成生产打包、依赖预构建，以及旧配置如何被翻译过去。
 digest: 从调用上看，Vite 8 的 build() 和以前几乎一样——还是 rollupOptions、还是 renderChunk/generateBundle。但底层已经完全换血。这一篇钻进 build.ts、optimizer/index.ts 和 plugin 兼容层，看 Rolldown 到底在哪一步接管、插件 hook 怎么被包装、esbuild/Rollup 的旧选项如何被翻译成 Oxc/Rolldown 的配置，以及这些改动对升级意味着什么。
+group: build-tool
 ---
 
 # 07 · Vite 生产构建：Rolldown 接管之后

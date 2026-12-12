@@ -8,6 +8,7 @@ summary: 从 Go 源码看 esbuild 的定位、设计原则、API 形态与 scan 
 digest: esbuild 常被简单总结为"用 Go 写的、很快的打包器"，但这解释不了它为什么快。本文从官方架构文档和 bundler.go 的真实代码出发，讲清它的设计原则、四种 API 入口，以及 ScanBundle → Compile 这条所有能力共享的流水线。读完你会知道 esbuild 的内核边界在哪里。
 demo: demos/10-esbuild-lab.html
 demoTitle: esbuild 流水线实验室：走一遍 scan 与 compile
+group: compiler
 ---
 
 # 01 · esbuild：设计原则与两阶段流水线

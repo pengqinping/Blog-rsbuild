@@ -5,6 +5,7 @@ num: "S6"
 order: 26
 summary: 盘点 plugins/、loader/ 与 rspack-plugins/ 目录，理解内置功能如何拆成插件以及自定义 transform 的落点。
 digest: Rsbuild 的「开箱即用」来自三十多个内置插件。本文按功能分组盘点这些插件，并解释 loader、rspack plugin 与 Rsbuild 插件三层之间的关系。
+group: build-tool
 ---
 
 # 06 · 内置插件与资源处理：Rsbuild 的能力从哪来

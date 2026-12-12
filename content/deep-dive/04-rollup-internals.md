@@ -6,6 +6,7 @@ order: 4
 level: 高级
 summary: 逐文件拆开 Rollup：ModuleLoader 的加载链、Module 的 AST 与绑定、多 pass Tree Shaking、BigInt 位掩码 chunk 分配与 hash 占位符。
 digest: 这篇接上一卷的接口层，按真实调用链往下走。你会看到 Rollup 为什么用"悲观默认 + 反复迭代"做 Tree Shaking，为什么入口导出要等到第二轮才 include，以及动态 import 场景下如何通过交集 / 并集计算"加载时一定已在内存里的代码"。
+group: bundler
 ---
 
 # 04 · Rollup 源码细读：模块图、Tree Shaking 与 Chunk

@@ -5,6 +5,7 @@ num: "S2"
 order: 22
 summary: 拆解 loadConfig、defaultConfig、mergeConfig、initConfigs 与多环境配置生成过程。
 digest: 用户写的配置只是起点。Rsbuild 会加载默认值、注入环境变量、执行插件 hook、按环境拆分并归一化，最后才交给 Rspack。本文沿源码走完这条链路。
+group: build-tool
 ---
 
 # 02 · 配置系统：从文件到归一化配置

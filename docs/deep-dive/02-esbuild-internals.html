@@ -17,9 +17,9 @@
   </nav>
 </header>
 <main class="article">
-  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / 02 · esbuild 源码细读：parser、linker 与 printer</div>
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / <a href="../deep-dive/index.html#deep-dive-compiler">编译器 · Compiler</a> / 02 · esbuild 源码细读：parser、linker 与 printer</div>
   <div class="article-head">
-    <span class="badge dark">源码</span>
+    <span class="badge purple">编译器</span>
     <h1>02 · esbuild 源码细读：parser、linker 与 printer</h1>
     <p class="digest">上一篇讲了 scan / compile 的骨架，这篇进肉里。你会看到 js_parser.go 为什么坚持只做两遍、scope tree 为什么不挂在 AST 上、linker 如何用 symbol link 实现作用域提升、tree shaking 为什么以 part 为单位，以及包含 hash 的文件名是怎么在并行生成中保持确定的。</p>
   </div>
@@ -260,7 +260,7 @@ substituteFinalPaths() 把 uniqueKey 换成真实路径，同时产出 sourcemap
 </ul>
 <p>这些空缺正是 Vite / Rsbuild 这类整机要填的。下一篇我们看 Rollup：它同样是内核，但用一套影响深远的插件 API 和 Tree Shaking 模型，走了和 esbuild 完全不同的路。</p><div class="article-nav">
     <a class="prev" href="../deep-dive/01-esbuild-architecture.html">← 01 · esbuild：设计原则与两阶段流水线</a>
-    <a class="next" href="../deep-dive/03-rollup-architecture.html">03 · Rollup：架构总览与插件契约 →</a>
+    <a class="next" href="../deep-dive/08-oxc-architecture.html">08 · Oxc：Rust 编译工具箱的架构全景 →</a>
   </div></article>
   </div>
 </main>

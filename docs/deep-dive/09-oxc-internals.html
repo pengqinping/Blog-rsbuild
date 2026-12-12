@@ -17,9 +17,9 @@
   </nav>
 </header>
 <main class="article">
-  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / 09 · Oxc 源码细读：parser、semantic、transformer 与 minifier</div>
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / <a href="../deep-dive/index.html#deep-dive-compiler">编译器 · Compiler</a> / 09 · Oxc 源码细读：parser、semantic、transformer 与 minifier</div>
   <div class="article-head">
-    <span class="badge dark">源码</span>
+    <span class="badge purple">编译器</span>
     <h1>09 · Oxc 源码细读：parser、semantic、transformer 与 minifier</h1>
     <p class="digest">这一篇不再讲概念，直接读源码。我们从 oxc_parser 的 parse() 入口出发，看它如何用 arena 和单遍扫描产出 AST；再进 oxc_semantic 看 Scoping 怎样用 ID 索引组织符号与引用；然后钻进 oxc_transformer，理解「一次遍历、多 transform 分发」的具体实现与顺序依赖；最后看 minifier 与 codegen 的职责。所有代码片段均对照 oxc 仓库 main 分支。</p>
   </div>
@@ -277,7 +277,7 @@ Oxc     负责「模块内部」（parse / semantic / transform / minify / codeg
 <li><strong>O2 · Oxc 源码细读</strong>（本文）</li>
 </ul><div class="article-nav">
     <a class="prev" href="../deep-dive/08-oxc-architecture.html">← 08 · Oxc：Rust 编译工具箱的架构全景</a>
-    <a class="next" href="../deep-dive/10-rolldown-architecture.html">10 · Rolldown 架构总览：Vite 8 的统一内核 →</a>
+    <a class="next" href="../deep-dive/index.html#deep-dive-bundler">打包器 · Bundler →</a>
   </div></article>
   </div>
 </main>

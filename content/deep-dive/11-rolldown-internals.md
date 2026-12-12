@@ -5,6 +5,7 @@ num: "RD2"
 order: 33
 summary: 沿真实源码走完 Rolldown 的三阶段：ScanStage 的 ModuleLoader 与增量扫描、LinkStage 的 29 步流水线与 tree shaking、GenerateStage 的分包与跨 chunk 链接。
 digest: 这一篇直接读 Rolldown 1.5.0 的源码。ScanStage 如何用 HybridIndexVec 和 sourcemap 线程支撑并发与增量？LinkStage 的 29 步为什么顺序是硬约束？GenerateStage 的 code_splitting 与 compute_cross_chunk_links 到底在算什么？全部对照 crates/rolldown/src/stages 下的真实代码。
+group: bundler
 ---
 
 # 11 · Rolldown 源码细读：scan、link 与 generate 三阶段

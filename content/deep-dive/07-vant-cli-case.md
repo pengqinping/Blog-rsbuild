@@ -7,6 +7,7 @@ summary: 拆解 Vant CLI 的 compile-site：编程式 createRsbuild、插件组�
 digest: Vant CLI 是把 Rsbuild 当构建内核嵌进 CLI 的典型案例。它没有使用 rsbuild CLI，而是用 JavaScript API 组装配置，再用 tools.bundlerChain 注册 Markdown loader、用 tools.rspack 注入虚拟模块，把「约定式目录」变成可运行的文档站。
 demo: demos/06-vant-cli-lab.html
 demoTitle: Vant CLI 实验台：虚拟模块与配置合并
+group: build-tool
 ---
 
 # 07 · 实战案例：Vant CLI 如何用 Rsbuild 打造组件库文档站

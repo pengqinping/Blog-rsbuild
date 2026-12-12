@@ -17,9 +17,9 @@
   </nav>
 </header>
 <main class="article">
-  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / 01 · esbuild：设计原则与两阶段流水线</div>
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / <a href="../deep-dive/index.html#deep-dive-compiler">编译器 · Compiler</a> / 01 · esbuild：设计原则与两阶段流水线</div>
   <div class="article-head">
-    <span class="badge dark">源码</span>
+    <span class="badge purple">编译器</span>
     <h1>01 · esbuild：设计原则与两阶段流水线</h1>
     <p class="digest">esbuild 常被简单总结为&quot;用 Go 写的、很快的打包器&quot;，但这解释不了它为什么快。本文从官方架构文档和 bundler.go 的真实代码出发，讲清它的设计原则、四种 API 入口，以及 ScanBundle → Compile 这条所有能力共享的流水线。读完你会知道 esbuild 的内核边界在哪里。</p>
   </div>

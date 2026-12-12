@@ -17,9 +17,9 @@
   </nav>
 </header>
 <main class="article">
-  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / 03 · Rollup：架构总览与插件契约</div>
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / <a href="../deep-dive/index.html#deep-dive-bundler">打包器 · Bundler</a> / 03 · Rollup：架构总览与插件契约</div>
   <div class="article-head">
-    <span class="badge dark">源码</span>
+    <span class="badge blue">打包器</span>
     <h1>03 · Rollup：架构总览与插件契约</h1>
     <p class="digest">Rollup 常被称为&quot;Tree Shaking 的发明者&quot;，但很多人对它的印象还停留在 acorn 时代。本文以 4.70.2 为准，讲清 Rollup 4 把 parser 迁到 Rust 之后的结构、Graph/ModuleLoader/Module/Chunk 的职责边界，以及 build 与 output 两套 hook 为什么必须分开。这是读懂源码细节篇的前提。</p>
   </div>
@@ -156,7 +156,7 @@ src/utils/parseAst.ts       native parser → JS AST 的入口</code></pre></div
     <iframe class="demo-frame" src="../demos/11-rollup-lab.html" title="Rollup 双阶段实验室：Hook 时机与 chunk 分配" loading="lazy"></iframe>
     <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
   </section><div class="article-nav">
-    <a class="prev" href="../deep-dive/02-esbuild-internals.html">← 02 · esbuild 源码细读：parser、linker 与 printer</a>
+    <span></span>
     <a class="next" href="../deep-dive/04-rollup-internals.html">04 · Rollup 源码细读：模块图、Tree Shaking 与 Chunk →</a>
   </div></article>
   </div>

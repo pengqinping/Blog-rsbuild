@@ -5,6 +5,7 @@ num: "S5"
 order: 25
 summary: 解析 server/、client/ 与 restart.ts：dev server 如何启动、HMR 客户端如何连接、配置变更如何触发重启。
 digest: 开发体验和构建产物走的是同一条 Compiler 链路，但多了 server、middleware、WebSocket 与重启管理。本文沿着 startDevServer 的调用顺序拆解这些模块。
+group: build-tool
 ---
 
 # 05 · 开发服务器与 HMR：一次热更新的旅程

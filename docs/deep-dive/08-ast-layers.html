@@ -17,9 +17,9 @@
   </nav>
 </header>
 <main class="article">
-  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / 08 · Rsbuild 与 AST：语法树到底发生在哪一层</div>
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / <a href="../deep-dive/index.html#deep-dive-build-tool">构建工具 · Build Tool</a> / 08 · Rsbuild 与 AST：语法树到底发生在哪一层</div>
   <div class="article-head">
-    <span class="badge dark">源码</span>
+    <span class="badge green">构建工具</span>
     <h1>08 · Rsbuild 与 AST：语法树到底发生在哪一层</h1>
     <p class="digest">很多人以为「构建工具一定会解析 AST」。放到 Rsbuild 里，答案要分层看：core 是配置编排器，处理的是普通对象和 hook 链；真正的 JS/TS AST 在 Rspack 的 Rust 侧，CSS AST 在 PostCSS，HTML 则是标签对象数组。这篇文章把每一层的真实代码和扩展入口对齐。</p>
   </div>
@@ -195,7 +195,7 @@ chain.plugin('rsbuild-html-plugin').use(RsbuildHtmlPlugin, [...]);</code></pre><
     <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
   </section><div class="article-nav">
     <a class="prev" href="../deep-dive/07-vant-cli-case.html">← 07 · 实战案例：Vant CLI 如何用 Rsbuild 打造组件库文档站</a>
-    <a class="next" href="../deep-dive/08-oxc-architecture.html">08 · Oxc：Rust 编译工具箱的架构全景 →</a>
+    <span></span>
   </div></article>
   </div>
 </main>

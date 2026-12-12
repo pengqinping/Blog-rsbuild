@@ -6,6 +6,7 @@ order: 11
 level: 基础
 summary: 从 Rspack 到 Rstack，理解 Rsbuild 的定位、能力边界与适用场景。
 digest: Rsbuild 是基于 Rspack 的现代构建工具。它把底层 bundler 的复杂度封装成语义化配置，同时保留插件系统的扩展性。读完这篇你会知道它和 Vite、webpack、CRA 的区别，以及什么时候该选它。
+group: build-tool
 ---
 
 # 01 · 认识 Rsbuild：它到底解决了什么问题

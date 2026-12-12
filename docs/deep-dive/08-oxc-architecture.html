@@ -17,9 +17,9 @@
   </nav>
 </header>
 <main class="article">
-  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / 08 · Oxc：Rust 编译工具箱的架构全景</div>
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / <a href="../deep-dive/index.html#deep-dive-compiler">编译器 · Compiler</a> / 08 · Oxc：Rust 编译工具箱的架构全景</div>
   <div class="article-head">
-    <span class="badge dark">源码</span>
+    <span class="badge purple">编译器</span>
     <h1>08 · Oxc：Rust 编译工具箱的架构全景</h1>
     <p class="digest">要理解 2026 年的前端工具链，绕不开 Oxc。它是 VoidZero「统一高性能工具链」愿景的底座，也是 Rolldown 的 parser / transformer / minifier。本文以 oxc-parser 0.162.0 为准，从 40+ 个 crate 中理出主线，讲清 Oxc 到底是做什么的、核心 crate 如何分层、arena 分配与索引化符号表为什么是性能关键，以及它与 Babel、SWC 的定位差异。下一篇再逐层钻进源码。</p>
   </div>
@@ -160,7 +160,7 @@ let (directives, statements) = self.parse_directives_and_statements(false);</cod
     <iframe class="demo-frame" src="../demos/14-oxc-lab.html" title="Oxc 编译流水线实验室：六步与 transform 分发" loading="lazy"></iframe>
     <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
   </section><div class="article-nav">
-    <a class="prev" href="../deep-dive/08-ast-layers.html">← 08 · Rsbuild 与 AST：语法树到底发生在哪一层</a>
+    <a class="prev" href="../deep-dive/02-esbuild-internals.html">← 02 · esbuild 源码细读：parser、linker 与 printer</a>
     <a class="next" href="../deep-dive/09-oxc-internals.html">09 · Oxc 源码细读：parser、semantic、transformer 与 minifier →</a>
   </div></article>
   </div>

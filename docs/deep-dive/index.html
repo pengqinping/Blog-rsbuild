@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="description" content="路线：esbuild（E）→ Rollup（RU）→ Vite（V）→ Rspack / Rsbuild（R / S）→ Oxc（O）→ Rolldown（RD）→ Webpack（W）。每篇都包含架构设计与源码级解析：Oxc 讲透 parser / semantic / transformer / minifier，Rolldown 讲透 module loader / linker / IR / codegen。原有的 Rsbuild 入门与源码文章整体归入这一卷，编号 R / S 表示原入门 / 原源码系列。">
+<meta name="description" content="本卷按构建栈的三层角色分为三组：编译器负责把源码转换与优化（esbuild、Oxc），打包器负责模块图与产物拼装（Rollup、Rolldown、Webpack），构建工具负责把前两者封装成开箱即用的整机（Vite、Rsbuild）。每篇都包含架构设计与源码级解析：Oxc 讲透 parser / semantic / transformer / minifier，Rolldown 讲透 scan / link / generate。原有 Rsbuild 入门与源码文章归入「构建工具」组，编号 R / S 表示原入门 / 原源码系列。">
 <title>工具深度解析 · 前端构建体系指南</title>
 <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
 <link rel="stylesheet" href="../assets/style.css">
@@ -19,169 +19,191 @@
 <main class="content">
   <div class="breadcrumb"><a href="../index.html">首页</a> / 工具深度解析</div>
   <h1>工具深度解析 · 27 篇</h1>
-  <p class="lead">路线：esbuild（E）→ Rollup（RU）→ Vite（V）→ Rspack / Rsbuild（R / S）→ Oxc（O）→ Rolldown（RD）→ Webpack（W）。每篇都包含架构设计与源码级解析：Oxc 讲透 parser / semantic / transformer / minifier，Rolldown 讲透 module loader / linker / IR / codegen。原有的 Rsbuild 入门与源码文章整体归入这一卷，编号 R / S 表示原入门 / 原源码系列。</p>
-  <div class="cards"><a class="card" href="../deep-dive/01-esbuild-architecture.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">E1</span></div>
+  <p class="lead">本卷按构建栈的三层角色分为三组：编译器负责把源码转换与优化（esbuild、Oxc），打包器负责模块图与产物拼装（Rollup、Rolldown、Webpack），构建工具负责把前两者封装成开箱即用的整机（Vite、Rsbuild）。每篇都包含架构设计与源码级解析：Oxc 讲透 parser / semantic / transformer / minifier，Rolldown 讲透 scan / link / generate。原有 Rsbuild 入门与源码文章归入「构建工具」组，编号 R / S 表示原入门 / 原源码系列。</p>
+  <nav class="group-nav"><a href="#deep-dive-compiler">编译器 · Compiler · 4 篇</a><a href="#deep-dive-bundler">打包器 · Bundler · 5 篇</a><a href="#deep-dive-build-tool">构建工具 · Build Tool · 18 篇</a></nav>
+  <section class="group-block" id="deep-dive-compiler">
+    <div class="group-head">
+      <h2><span class="badge purple">编译器</span> 编译器 · Compiler <span class="group-count">4 篇</span></h2>
+      <p>把源码解析、转换、压缩成另一种形态，是构建栈的底座</p>
+      <p class="group-intro">这一组讲「代码如何被编译」。esbuild 用 Go 与两遍 parser 把编译做到极快，Oxc 用 Rust 的 arena AST 与索引化符号表重建整套编译工具箱。它们不负责拼装最终产物，却是上层 bundler 与 build tool 的性能引擎。</p>
+    </div>
+    <div class="cards"><a class="card" href="../deep-dive/01-esbuild-architecture.html">
+    <div class="card-top"><span class="badge purple">编译器</span><span class="num">E1</span></div>
     <h3>01 · esbuild：设计原则与两阶段流水线</h3>
     <p>从 Go 源码看 esbuild 的定位、设计原则、API 形态与 scan / compile 两阶段流水线。</p>
     <span class="card-link">阅读 + 交互 Demo →</span>
   </a>
 <a class="card" href="../deep-dive/02-esbuild-internals.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">E2</span></div>
+    <div class="card-top"><span class="badge purple">编译器</span><span class="num">E2</span></div>
     <h3>02 · esbuild 源码细读：parser、linker 与 printer</h3>
     <p>逐文件拆开 esbuild：两遍 parser、part 级 tree shaking、跨 chunk hash、并行打印与符号压缩。</p>
     <span class="card-link">进入深挖 →</span>
   </a>
-<a class="card" href="../deep-dive/03-rollup-architecture.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">RU1</span></div>
-    <h3>03 · Rollup：架构总览与插件契约</h3>
-    <p>从版本与依赖看 Rollup 4 的真实架构：原生 parser、三阶段构建模型、五个核心类与双阶段插件契约。</p>
-    <span class="card-link">阅读 + 交互 Demo →</span>
-  </a>
-<a class="card" href="../deep-dive/04-rollup-internals.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">RU2</span></div>
-    <h3>04 · Rollup 源码细读：模块图、Tree Shaking 与 Chunk</h3>
-    <p>逐文件拆开 Rollup：ModuleLoader 的加载链、Module 的 AST 与绑定、多 pass Tree Shaking、BigInt 位掩码 chunk 分配与 hash 占位符。</p>
-    <span class="card-link">进入深挖 →</span>
-  </a>
-<a class="card" href="../deep-dive/05-vite-architecture.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">V1</span></div>
-    <h3>05 · Vite 8：从双 bundler 到统一 Rust 工具链</h3>
-    <p>从依赖清单看 Vite 8 的真实架构：Rolldown 统一内核、Oxc 转换、Environment API，以及 dev 与 build 两条链的工具落点。</p>
-    <span class="card-link">阅读 + 交互 Demo →</span>
-  </a>
-<a class="card" href="../deep-dive/06-vite-dev-server-hmr.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">V2</span></div>
-    <h3>06 · Vite dev server 与 HMR：从请求到热更新</h3>
-    <p>逐行读 server/index.ts、moduleGraph.ts、hmr.ts 与 client.ts，讲清 Vite 的请求管线、模块图失效和 HMR 边界传播算法。</p>
-    <span class="card-link">进入深挖 →</span>
-  </a>
-<a class="card" href="../deep-dive/07-vite-rolldown-build.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">V3</span></div>
-    <h3>07 · Vite 生产构建：Rolldown 接管之后</h3>
-    <p>逐段读 build.ts、optimizer/index.ts 与配置兼容层，讲清 Vite 8 如何用 Rolldown 完成生产打包、依赖预构建，以及旧配置如何被翻译过去。</p>
-    <span class="card-link">进入深挖 →</span>
-  </a>
-<a class="card" href="../deep-dive/01-what-is-rsbuild.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">R1</span></div>
-    <h3>01 · 认识 Rsbuild：它到底解决了什么问题</h3>
-    <p>从 Rspack 到 Rstack，理解 Rsbuild 的定位、能力边界与适用场景。</p>
-    <span class="card-link">进入深挖 →</span>
-  </a>
-<a class="card" href="../deep-dive/02-quick-start.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">R2</span></div>
-    <h3>02 · 快速上手：五分钟跑通第一个项目</h3>
-    <p>用 create-rsbuild 初始化项目，认识目录结构、配置文件和 dev/build/preview 三条命令。</p>
-    <span class="card-link">进入深挖 →</span>
-  </a>
-<a class="card" href="../deep-dive/03-configuration.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">R3</span></div>
-    <h3>03 · 核心配置详解与配置实验台</h3>
-    <p>按 base / source / output / html / server / dev / performance / tools 分组梳理 Rsbuild 配置，并用交互实验台观察配置如何变成 Rspack 配置。</p>
-    <span class="card-link">阅读 + 交互 Demo →</span>
-  </a>
-<a class="card" href="../deep-dive/04-plugins.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">R4</span></div>
-    <h3>04 · 插件与框架接入：写第一个 Rsbuild 插件</h3>
-    <p>掌握官方插件的用法、插件结构、生命周期 hook 与环境插件，并写出自己的第一个插件。</p>
-    <span class="card-link">阅读 + 交互 Demo →</span>
-  </a>
-<a class="card" href="../deep-dive/05-advanced.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">R5</span></div>
-    <h3>05 · 高级能力：多环境、模块联邦与性能优化</h3>
-    <p>用 environments 一次构建多份产物，配置模块联邦、构建缓存与资源加载策略，并了解常见迁移路径。</p>
-    <span class="card-link">进入深挖 →</span>
-  </a>
-<a class="card" href="../deep-dive/06-debug.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">R6</span></div>
-    <h3>06 · 调试、排错与构建产物分析</h3>
-    <p>用 inspect、日志与 Rsdoctor 看清构建过程，系统处理常见报错与产物问题。</p>
-    <span class="card-link">进入深挖 →</span>
-  </a>
-<a class="card" href="../deep-dive/00-source-map.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">S0</span></div>
-    <h3>00 · 源码地图：从哪里开始读 Rsbuild</h3>
-    <p>一张地图看清 packages/core/src 的目录职责与推荐阅读顺序。</p>
-    <span class="card-link">阅读 + 交互 Demo →</span>
-  </a>
-<a class="card" href="../deep-dive/01-create-rsbuild.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">S1</span></div>
-    <h3>01 · 实例诞生：createRsbuild 与 Context</h3>
-    <p>逐段拆解 createRsbuild：环境变量、配置加载、context 创建、插件初始化和方法组装。</p>
-    <span class="card-link">进入深挖 →</span>
-  </a>
-<a class="card" href="../deep-dive/02-config-system.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">S2</span></div>
-    <h3>02 · 配置系统：从文件到归一化配置</h3>
-    <p>拆解 loadConfig、defaultConfig、mergeConfig、initConfigs 与多环境配置生成过程。</p>
-    <span class="card-link">进入深挖 →</span>
-  </a>
-<a class="card" href="../deep-dive/03-plugin-system.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">S3</span></div>
-    <h3>03 · 插件系统：hook 是怎么跑起来的</h3>
-    <p>深入 hooks.ts、pluginManager.ts 与 initPluginAPI：hook 分组、chain/batch 语义和插件 API 的生成方式。</p>
-    <span class="card-link">阅读 + 交互 Demo →</span>
-  </a>
-<a class="card" href="../deep-dive/04-compile-pipeline.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">S4</span></div>
-    <h3>04 · 编译链路：从 Rsbuild 配置到 Rspack Compiler</h3>
-    <p>拆解 generateRspackConfig、createCompiler 与 build，看清 dev/build 两条生命周期的完整顺序。</p>
-    <span class="card-link">阅读 + 交互 Demo →</span>
-  </a>
-<a class="card" href="../deep-dive/05-dev-server.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">S5</span></div>
-    <h3>05 · 开发服务器与 HMR：一次热更新的旅程</h3>
-    <p>解析 server/、client/ 与 restart.ts：dev server 如何启动、HMR 客户端如何连接、配置变更如何触发重启。</p>
-    <span class="card-link">进入深挖 →</span>
-  </a>
-<a class="card" href="../deep-dive/06-builtin-plugins.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">S6</span></div>
-    <h3>06 · 内置插件与资源处理：Rsbuild 的能力从哪来</h3>
-    <p>盘点 plugins/、loader/ 与 rspack-plugins/ 目录，理解内置功能如何拆成插件以及自定义 transform 的落点。</p>
-    <span class="card-link">进入深挖 →</span>
-  </a>
-<a class="card" href="../deep-dive/07-vant-cli-case.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">S7</span></div>
-    <h3>07 · 实战案例：Vant CLI 如何用 Rsbuild 打造组件库文档站</h3>
-    <p>拆解 Vant CLI 的 compile-site：编程式 createRsbuild、插件组合、Markdown loader、虚拟模块与配置合并。</p>
-    <span class="card-link">阅读 + 交互 Demo →</span>
-  </a>
-<a class="card" href="../deep-dive/08-ast-layers.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">S8</span></div>
-    <h3>08 · Rsbuild 与 AST：语法树到底发生在哪一层</h3>
-    <p>Rsbuild core 自己不写 AST 遍历；AST 解析分布在 jiti、Rspack/SWC Next、PostCSS 和 Babel 插件中。逐层给出源码证据。</p>
-    <span class="card-link">阅读 + 交互 Demo →</span>
-  </a>
 <a class="card" href="../deep-dive/08-oxc-architecture.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">O1</span></div>
+    <div class="card-top"><span class="badge purple">编译器</span><span class="num">O1</span></div>
     <h3>08 · Oxc：Rust 编译工具箱的架构全景</h3>
     <p>Oxc 不是打包器，而是一组可组合的 Rust crate：parser、semantic、transformer、minifier、codegen 各司其职，是 Rolldown 与 Vite 8 的编译底座。</p>
     <span class="card-link">阅读 + 交互 Demo →</span>
   </a>
 <a class="card" href="../deep-dive/09-oxc-internals.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">O2</span></div>
+    <div class="card-top"><span class="badge purple">编译器</span><span class="num">O2</span></div>
     <h3>09 · Oxc 源码细读：parser、semantic、transformer 与 minifier</h3>
     <p>沿真实源码走一遍 Oxc 的核心链路：Parser::parse 的单遍流程、Scoping 的索引化符号表、Traverse 的分发机制与 transform 顺序依赖。</p>
     <span class="card-link">进入深挖 →</span>
+  </a></div>
+  </section>
+<section class="group-block" id="deep-dive-bundler">
+    <div class="group-head">
+      <h2><span class="badge blue">打包器</span> 打包器 · Bundler <span class="group-count">5 篇</span></h2>
+      <p>以模块图为核心，做依赖解析、Tree Shaking 与 Chunk 拼装</p>
+      <p class="group-intro">这一组讲「模块如何变成产物」。Rollup 奠定 Tree Shaking 与插件契约，Rolldown 用 scan / link / generate 三阶段重建兼容 Rollup 内核，Webpack 则用 Compiler / Compilation / Tapable 提供最完整的参照系。</p>
+    </div>
+    <div class="cards"><a class="card" href="../deep-dive/03-rollup-architecture.html">
+    <div class="card-top"><span class="badge blue">打包器</span><span class="num">RU1</span></div>
+    <h3>03 · Rollup：架构总览与插件契约</h3>
+    <p>从版本与依赖看 Rollup 4 的真实架构：原生 parser、三阶段构建模型、五个核心类与双阶段插件契约。</p>
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="../deep-dive/04-rollup-internals.html">
+    <div class="card-top"><span class="badge blue">打包器</span><span class="num">RU2</span></div>
+    <h3>04 · Rollup 源码细读：模块图、Tree Shaking 与 Chunk</h3>
+    <p>逐文件拆开 Rollup：ModuleLoader 的加载链、Module 的 AST 与绑定、多 pass Tree Shaking、BigInt 位掩码 chunk 分配与 hash 占位符。</p>
+    <span class="card-link">进入深挖 →</span>
   </a>
 <a class="card" href="../deep-dive/10-rolldown-architecture.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">RD1</span></div>
+    <div class="card-top"><span class="badge blue">打包器</span><span class="num">RD1</span></div>
     <h3>10 · Rolldown 架构总览：Vite 8 的统一内核</h3>
     <p>Rolldown 用 Rust 重写 Rollup 的模块打包能力，三阶段 scan → link → generate 贯穿全程，底层复用 Oxc，是 Vite 8 的统一内核。</p>
     <span class="card-link">阅读 + 交互 Demo →</span>
   </a>
 <a class="card" href="../deep-dive/11-rolldown-internals.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">RD2</span></div>
+    <div class="card-top"><span class="badge blue">打包器</span><span class="num">RD2</span></div>
     <h3>11 · Rolldown 源码细读：scan、link 与 generate 三阶段</h3>
     <p>沿真实源码走完 Rolldown 的三阶段：ScanStage 的 ModuleLoader 与增量扫描、LinkStage 的 29 步流水线与 tree shaking、GenerateStage 的分包与跨 chunk 链接。</p>
     <span class="card-link">进入深挖 →</span>
   </a>
 <a class="card" href="../deep-dive/12-webpack.html">
-    <div class="card-top"><span class="badge dark">源码</span><span class="num">W1</span></div>
+    <div class="card-top"><span class="badge blue">打包器</span><span class="num">W1</span></div>
     <h3>12 · Webpack 源码解析：compiler、compilation 与 Tapable</h3>
     <p>以 Webpack 5.113.0 的 Compiler.js 为主线，讲清 run/watch 入口、compile 的 make→seal→emit 流程、Tapable hook 体系与 child compiler，作为理解其他工具的参照系。</p>
     <span class="card-link">阅读 + 交互 Demo →</span>
   </a></div>
+  </section>
+<section class="group-block" id="deep-dive-build-tool">
+    <div class="group-head">
+      <h2><span class="badge green">构建工具</span> 构建工具 · Build Tool <span class="group-count">18 篇</span></h2>
+      <p>把内核封装成整机：dev server、HMR、语义化配置与插件生态</p>
+      <p class="group-intro">这一组讲「开发者如何被服务」。Vite 8 用 Rolldown 统一双内核，Rsbuild 在 Rspack 之上提供语义化配置与开发服务器。你还能看到 Vant CLI 如何把 Rsbuild 当内核嵌入 CLI、以及 AST 在整台机器里到底发生在哪一层。</p>
+    </div>
+    <div class="cards"><a class="card" href="../deep-dive/05-vite-architecture.html">
+    <div class="card-top"><span class="badge green">构建工具</span><span class="num">V1</span></div>
+    <h3>05 · Vite 8：从双 bundler 到统一 Rust 工具链</h3>
+    <p>从依赖清单看 Vite 8 的真实架构：Rolldown 统一内核、Oxc 转换、Environment API，以及 dev 与 build 两条链的工具落点。</p>
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="../deep-dive/06-vite-dev-server-hmr.html">
+    <div class="card-top"><span class="badge green">构建工具</span><span class="num">V2</span></div>
+    <h3>06 · Vite dev server 与 HMR：从请求到热更新</h3>
+    <p>逐行读 server/index.ts、moduleGraph.ts、hmr.ts 与 client.ts，讲清 Vite 的请求管线、模块图失效和 HMR 边界传播算法。</p>
+    <span class="card-link">进入深挖 →</span>
+  </a>
+<a class="card" href="../deep-dive/07-vite-rolldown-build.html">
+    <div class="card-top"><span class="badge green">构建工具</span><span class="num">V3</span></div>
+    <h3>07 · Vite 生产构建：Rolldown 接管之后</h3>
+    <p>逐段读 build.ts、optimizer/index.ts 与配置兼容层，讲清 Vite 8 如何用 Rolldown 完成生产打包、依赖预构建，以及旧配置如何被翻译过去。</p>
+    <span class="card-link">进入深挖 →</span>
+  </a>
+<a class="card" href="../deep-dive/01-what-is-rsbuild.html">
+    <div class="card-top"><span class="badge green">构建工具</span><span class="num">R1</span></div>
+    <h3>01 · 认识 Rsbuild：它到底解决了什么问题</h3>
+    <p>从 Rspack 到 Rstack，理解 Rsbuild 的定位、能力边界与适用场景。</p>
+    <span class="card-link">进入深挖 →</span>
+  </a>
+<a class="card" href="../deep-dive/02-quick-start.html">
+    <div class="card-top"><span class="badge green">构建工具</span><span class="num">R2</span></div>
+    <h3>02 · 快速上手：五分钟跑通第一个项目</h3>
+    <p>用 create-rsbuild 初始化项目，认识目录结构、配置文件和 dev/build/preview 三条命令。</p>
+    <span class="card-link">进入深挖 →</span>
+  </a>
+<a class="card" href="../deep-dive/03-configuration.html">
+    <div class="card-top"><span class="badge green">构建工具</span><span class="num">R3</span></div>
+    <h3>03 · 核心配置详解与配置实验台</h3>
+    <p>按 base / source / output / html / server / dev / performance / tools 分组梳理 Rsbuild 配置，并用交互实验台观察配置如何变成 Rspack 配置。</p>
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="../deep-dive/04-plugins.html">
+    <div class="card-top"><span class="badge green">构建工具</span><span class="num">R4</span></div>
+    <h3>04 · 插件与框架接入：写第一个 Rsbuild 插件</h3>
+    <p>掌握官方插件的用法、插件结构、生命周期 hook 与环境插件，并写出自己的第一个插件。</p>
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="../deep-dive/05-advanced.html">
+    <div class="card-top"><span class="badge green">构建工具</span><span class="num">R5</span></div>
+    <h3>05 · 高级能力：多环境、模块联邦与性能优化</h3>
+    <p>用 environments 一次构建多份产物，配置模块联邦、构建缓存与资源加载策略，并了解常见迁移路径。</p>
+    <span class="card-link">进入深挖 →</span>
+  </a>
+<a class="card" href="../deep-dive/06-debug.html">
+    <div class="card-top"><span class="badge green">构建工具</span><span class="num">R6</span></div>
+    <h3>06 · 调试、排错与构建产物分析</h3>
+    <p>用 inspect、日志与 Rsdoctor 看清构建过程，系统处理常见报错与产物问题。</p>
+    <span class="card-link">进入深挖 →</span>
+  </a>
+<a class="card" href="../deep-dive/00-source-map.html">
+    <div class="card-top"><span class="badge green">构建工具</span><span class="num">S0</span></div>
+    <h3>00 · 源码地图：从哪里开始读 Rsbuild</h3>
+    <p>一张地图看清 packages/core/src 的目录职责与推荐阅读顺序。</p>
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="../deep-dive/01-create-rsbuild.html">
+    <div class="card-top"><span class="badge green">构建工具</span><span class="num">S1</span></div>
+    <h3>01 · 实例诞生：createRsbuild 与 Context</h3>
+    <p>逐段拆解 createRsbuild：环境变量、配置加载、context 创建、插件初始化和方法组装。</p>
+    <span class="card-link">进入深挖 →</span>
+  </a>
+<a class="card" href="../deep-dive/02-config-system.html">
+    <div class="card-top"><span class="badge green">构建工具</span><span class="num">S2</span></div>
+    <h3>02 · 配置系统：从文件到归一化配置</h3>
+    <p>拆解 loadConfig、defaultConfig、mergeConfig、initConfigs 与多环境配置生成过程。</p>
+    <span class="card-link">进入深挖 →</span>
+  </a>
+<a class="card" href="../deep-dive/03-plugin-system.html">
+    <div class="card-top"><span class="badge green">构建工具</span><span class="num">S3</span></div>
+    <h3>03 · 插件系统：hook 是怎么跑起来的</h3>
+    <p>深入 hooks.ts、pluginManager.ts 与 initPluginAPI：hook 分组、chain/batch 语义和插件 API 的生成方式。</p>
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="../deep-dive/04-compile-pipeline.html">
+    <div class="card-top"><span class="badge green">构建工具</span><span class="num">S4</span></div>
+    <h3>04 · 编译链路：从 Rsbuild 配置到 Rspack Compiler</h3>
+    <p>拆解 generateRspackConfig、createCompiler 与 build，看清 dev/build 两条生命周期的完整顺序。</p>
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="../deep-dive/05-dev-server.html">
+    <div class="card-top"><span class="badge green">构建工具</span><span class="num">S5</span></div>
+    <h3>05 · 开发服务器与 HMR：一次热更新的旅程</h3>
+    <p>解析 server/、client/ 与 restart.ts：dev server 如何启动、HMR 客户端如何连接、配置变更如何触发重启。</p>
+    <span class="card-link">进入深挖 →</span>
+  </a>
+<a class="card" href="../deep-dive/06-builtin-plugins.html">
+    <div class="card-top"><span class="badge green">构建工具</span><span class="num">S6</span></div>
+    <h3>06 · 内置插件与资源处理：Rsbuild 的能力从哪来</h3>
+    <p>盘点 plugins/、loader/ 与 rspack-plugins/ 目录，理解内置功能如何拆成插件以及自定义 transform 的落点。</p>
+    <span class="card-link">进入深挖 →</span>
+  </a>
+<a class="card" href="../deep-dive/07-vant-cli-case.html">
+    <div class="card-top"><span class="badge green">构建工具</span><span class="num">S7</span></div>
+    <h3>07 · 实战案例：Vant CLI 如何用 Rsbuild 打造组件库文档站</h3>
+    <p>拆解 Vant CLI 的 compile-site：编程式 createRsbuild、插件组合、Markdown loader、虚拟模块与配置合并。</p>
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="../deep-dive/08-ast-layers.html">
+    <div class="card-top"><span class="badge green">构建工具</span><span class="num">S8</span></div>
+    <h3>08 · Rsbuild 与 AST：语法树到底发生在哪一层</h3>
+    <p>Rsbuild core 自己不写 AST 遍历；AST 解析分布在 jiti、Rspack/SWC Next、PostCSS 和 Babel 插件中。逐层给出源码证据。</p>
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a></div>
+  </section>
 </main>
 <footer class="footer">
   <p>前端构建体系指南 · 从概念到源码</p>

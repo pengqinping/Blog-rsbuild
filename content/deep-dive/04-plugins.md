@@ -8,6 +8,7 @@ summary: 掌握官方插件的用法、插件结构、生命周期 hook 与环�
 digest: Rsbuild 的大部分能力都由插件实现。本文从注册官方插件开始，逐步写出一个自定义插件，讲清 name/setup/api 三件套、hook 分类、执行顺序和环境插件的注意事项。
 demo: demos/02-plugin-lab.html
 demoTitle: 插件实验室：框架插件往编译链里加了什么
+group: build-tool
 ---
 
 # 04 · 插件与框架接入：写第一个 Rsbuild 插件

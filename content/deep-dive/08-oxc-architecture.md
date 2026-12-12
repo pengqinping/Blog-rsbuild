@@ -7,6 +7,7 @@ summary: Oxc 不是打包器，而是一组可组合的 Rust crate：parser、se
 digest: 要理解 2026 年的前端工具链，绕不开 Oxc。它是 VoidZero「统一高性能工具链」愿景的底座，也是 Rolldown 的 parser / transformer / minifier。本文以 oxc-parser 0.162.0 为准，从 40+ 个 crate 中理出主线，讲清 Oxc 到底是做什么的、核心 crate 如何分层、arena 分配与索引化符号表为什么是性能关键，以及它与 Babel、SWC 的定位差异。下一篇再逐层钻进源码。
 demo: demos/14-oxc-lab.html
 demoTitle: Oxc 编译流水线实验室：六步与 transform 分发
+group: compiler
 ---
 
 # 08 · Oxc：Rust 编译工具箱的架构全景

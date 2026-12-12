@@ -5,6 +5,7 @@ num: "S1"
 order: 21
 summary: 逐段拆解 createRsbuild：环境变量、配置加载、context 创建、插件初始化和方法组装。
 digest: createRsbuild 是 Rsbuild 的总装配线。本文按真实源码顺序拆解它做了哪些事，并解释 context 中每个字段的用途以及只读 Proxy 的设计意图。
+group: build-tool
 ---
 
 # 01 · 实例诞生：createRsbuild 与 Context

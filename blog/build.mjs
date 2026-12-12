@@ -112,6 +112,7 @@ function readCollection(col) {
       // 卡片摘要只取显式 summary；digest 是文章页头部的长摘要，不用于卡片
       summary: front.summary || "",
       level: front.level || "",
+      group: front.group || "",
       order: front.order !== undefined ? Number(front.order) : null,
       demo: front.demo || "",
       demoTitle: front.demoTitle || "",
@@ -184,20 +185,35 @@ function badgeHtml(b, item) {
   if (!item.level) return "";
   return `<span class="badge ${esc(LEVEL_COLORS[item.level] || "")}">${esc(item.level)}</span>`;
 }
-// 文章页徽章
-function badgeFor(col, item) {
-  return badgeHtml(col.badge, item);
+// ---------- 分组辅助 ----------
+// 文章所属分组定义（col.groups 中 id 匹配 frontmatter 的 group）
+function groupOf(col, item) {
+  if (!item.group || !Array.isArray(col.groups)) return null;
+  return col.groups.find((g) => g.id === item.group) || null;
 }
-// 卡片徽章：cardBadge 显式设为 null 表示卡片不显示徽章
+// 分组锚点：列表页与文章面包屑共用，保证跳转落到对应分组
+function groupAnchor(col, g) {
+  return `${col.id}-${g.id}`;
+}
+
+// 文章页徽章：有分组时用分组徽章（编译器 / 打包器 / 构建工具）
+function badgeFor(col, item) {
+  const g = groupOf(col, item);
+  return badgeHtml(g ? g.badge : col.badge, item);
+}
+// 卡片徽章：有分组时用分组徽章；cardBadge 显式设为 null 表示卡片不显示徽章
 function cardBadgeFor(col, item) {
-  const b = "cardBadge" in col ? col.cardBadge : col.badge;
+  const g = groupOf(col, item);
+  const b = g ? g.badge : ("cardBadge" in col ? col.cardBadge : col.badge);
   return badgeHtml(b, item);
 }
 
 // ---------- 卡片 ----------
-function cardsFor(col, base) {
+// items 传入子集时只渲染该分组；不传则渲染整卷
+function cardsFor(col, base, items) {
+  const list = items || col.items;
   const extraClass = col.cardClass ? ` ${esc(col.cardClass)}` : "";
-  return col.items.map((it, idx) => {
+  return list.map((it, idx) => {
     const isDemo = /\.html?$/i.test(it.demo);
     const label = isDemo
       ? (col.cardLabelDemo || "阅读 + 交互 Demo →")
@@ -213,18 +229,48 @@ function cardsFor(col, base) {
   }).join("\n");
 }
 
+// ---------- 分组渲染 ----------
+// 返回该集合按 groups 切分的 HTML 片段；无 groups 时返回 null
+function groupedBlocks(col, base, opts = {}) {
+  if (!Array.isArray(col.groups) || !col.groups.length) return null;
+  const compact = !!opts.compact; // 首页用紧凑版
+  return col.groups.map((g) => {
+    const items = col.items.filter((it) => it.group === g.id);
+    if (!items.length) return "";
+    const anchor = groupAnchor(col, g);
+    const badge = badgeHtml(g.badge, null);
+    if (compact) {
+      return `<div class="group-block compact" id="${esc(anchor)}">
+    <div class="group-head"><h3>${badge} ${esc(g.title)} <span class="group-count">${items.length} 篇</span></h3>${g.subtitle ? `<p>${esc(g.subtitle)}</p>` : ""}</div>
+    <div class="cards">${cardsFor(col, base, items)}</div>
+  </div>`;
+    }
+    return `<section class="group-block" id="${esc(anchor)}">
+    <div class="group-head">
+      <h2>${badge} ${esc(g.title)} <span class="group-count">${items.length} 篇</span></h2>
+      ${g.subtitle ? `<p>${esc(g.subtitle)}</p>` : ""}
+      ${g.intro ? `<p class="group-intro">${esc(g.intro)}</p>` : ""}
+    </div>
+    <div class="cards">${cardsFor(col, base, items)}</div>
+  </section>`;
+  }).join("\n");
+}
+
 // ---------- 首页 ----------
 const heroButtons = COLLECTIONS.slice(0, 2).map((c, i) =>
   `<a class="btn ${i === 0 ? "primary" : "ghost"}" href="${c.id}/index.html">${esc(c.cta || `${c.title} →`)}</a>`
 ).join("");
 
-const sections = COLLECTIONS.map((c, i) => `<section class="section${i % 2 ? " alt" : ""}">
+const sections = COLLECTIONS.map((c, i) => {
+  const grouped = groupedBlocks(c, "", { compact: true });
+  return `<section class="section${i % 2 ? " alt" : ""}">
   <div class="section-head">
     <h2>${esc(c.title)}${c.items.length ? ` · ${c.items.length} 篇` : ""}</h2>
     ${c.subtitle ? `<p>${esc(c.subtitle)}</p>` : ""}
   </div>
-  <div class="cards">${cardsFor(c, "")}</div>
-</section>`).join("\n");
+  ${grouped || `<div class="cards">${cardsFor(c, "")}</div>`}
+</section>`;
+}).join("\n");
 
 // 统计项：cfg.stats 优先（全局自定义，可含 HTML），否则按 collection 篇数自动生成
 const stats = (Array.isArray(cfg.stats) && cfg.stats.length)
@@ -255,11 +301,19 @@ for (const col of COLLECTIONS) {
 
   // 列表页
   const listTitle = col.pageTitle || col.title;
+  const grouped = groupedBlocks(col, "../");
+  const groupNav = Array.isArray(col.groups) && col.groups.length
+    ? `<nav class="group-nav">${col.groups.map((g) => {
+        const n = col.items.filter((it) => it.group === g.id).length;
+        return `<a href="#${esc(groupAnchor(col, g))}">${esc(g.title)} · ${n} 篇</a>`;
+      }).join("")}</nav>`
+    : "";
   const listBody = `<main class="content">
   <div class="breadcrumb"><a href="../index.html">首页</a> / ${esc(col.title)}</div>
   <h1>${esc(listTitle)}${col.items.length ? ` · ${col.items.length} 篇` : ""}</h1>
   ${col.intro ? `<p class="lead">${esc(col.intro)}</p>` : (col.subtitle ? `<p class="lead">${esc(col.subtitle)}</p>` : "")}
-  <div class="cards">${cardsFor(col, "../")}</div>
+  ${groupNav}
+  ${grouped || `<div class="cards">${cardsFor(col, "../")}</div>`}
 </main>`;
   fs.writeFileSync(
     path.join(OUT, col.id, "index.html"),
@@ -288,19 +342,36 @@ for (const col of COLLECTIONS) {
     <p class="demo-tip">${esc(demoTip)}</p>
   </section>` : "";
 
-    const prev = col.items[idx - 1];
-    const next = col.items[idx + 1];
-    // 最后一篇的"下一篇"可跨系列导流
+    // 组内翻页：有 groups 时只在同组相邻文章间导航，避免跨类跳转
+    const curGroup = groupOf(col, it);
+    const navItems = curGroup ? col.items.filter((x) => x.group === curGroup.id) : col.items;
+    const navIdx = navItems.indexOf(it);
+    const prev = navItems[navIdx - 1];
+    let next = navItems[navIdx + 1];
+    // 分组最后一篇：先导流到下一组的列表锚点，没有下一组再走跨系列链接
+    let nextIsGroupJump = false;
+    if (!next && curGroup && Array.isArray(col.groups)) {
+      const gi = col.groups.indexOf(curGroup);
+      const nextGroup = col.groups[gi + 1];
+      if (nextGroup) { next = nextGroup; nextIsGroupJump = true; }
+    }
+    const nextLabel = nextIsGroupJump
+      ? `${esc(next.title)} →`
+      : (next ? `${esc(next.front.cardTitle || next.title)} →` : "");
+    const nextHref = nextIsGroupJump
+      ? `${base}${col.id}/index.html#${esc(groupAnchor(col, next))}`
+      : (next ? `${base}${col.id}/${next.slug}.html` : "");
     const nextHtml = next
-      ? `<a class="next" href="${base}${col.id}/${next.slug}.html">${esc(next.front.cardTitle || next.title)} →</a>`
+      ? `<a class="next" href="${nextHref}">${nextLabel}</a>`
       : (col.nextLink ? `<a class="next" href="${base}${col.nextLink.collection}/index.html">${esc(col.nextLink.label)}</a>` : "<span></span>");
+    const groupCrumb = curGroup ? ` / <a href="${base}${col.id}/index.html#${esc(groupAnchor(col, curGroup))}">${esc(curGroup.title)}</a>` : "";
     const navLinks = `<div class="article-nav">
     ${prev ? `<a class="prev" href="${base}${col.id}/${prev.slug}.html">← ${esc(prev.front.cardTitle || prev.title)}</a>` : "<span></span>"}
     ${nextHtml}
   </div>`;
 
     const bodyHtml = `<main class="article">
-  <div class="breadcrumb"><a href="${base}index.html">首页</a> / <a href="${base}${col.id}/index.html">${esc(col.title)}</a> / ${esc(it.front.cardTitle || it.title)}</div>
+  <div class="breadcrumb"><a href="${base}index.html">首页</a> / <a href="${base}${col.id}/index.html">${esc(col.title)}</a>${groupCrumb} / ${esc(it.front.cardTitle || it.title)}</div>
   <div class="article-head${col.headClass ? " " + esc(col.headClass) : ""}">
     ${badgeFor(col, it)}
     <h1>${esc(it.title)}</h1>

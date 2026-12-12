@@ -17,9 +17,9 @@
   </nav>
 </header>
 <main class="article">
-  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / 05 · Vite 8：从双 bundler 到统一 Rust 工具链</div>
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / <a href="../deep-dive/index.html#deep-dive-build-tool">构建工具 · Build Tool</a> / 05 · Vite 8：从双 bundler 到统一 Rust 工具链</div>
   <div class="article-head">
-    <span class="badge dark">源码</span>
+    <span class="badge green">构建工具</span>
     <h1>05 · Vite 8：从双 bundler 到统一 Rust 工具链</h1>
     <p class="digest">Vite 8 是 Vite 历史上最大的一次架构改动——它把过去 esbuild + Rollup 两套内核合并成一套 Rolldown。本文以 8.4.2 为准，从 package.json 的依赖变化出发，讲清 Vite 现在到底由哪些层组成、dev 和 build 两条链分别调用谁、Environment 是什么，以及为什么这次迁移能带来 10–30 倍的构建提速。这是后两篇源码细读的地图。</p>
   </div>
@@ -196,7 +196,7 @@ let pluginContainer = createPluginContainer(environments)</code></pre></div>
     <iframe class="demo-frame" src="../demos/12-vite-lab.html" title="Vite 工具链实验室：三条链与各层工具" loading="lazy"></iframe>
     <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
   </section><div class="article-nav">
-    <a class="prev" href="../deep-dive/04-rollup-internals.html">← 04 · Rollup 源码细读：模块图、Tree Shaking 与 Chunk</a>
+    <span></span>
     <a class="next" href="../deep-dive/06-vite-dev-server-hmr.html">06 · Vite dev server 与 HMR：从请求到热更新 →</a>
   </div></article>
   </div>

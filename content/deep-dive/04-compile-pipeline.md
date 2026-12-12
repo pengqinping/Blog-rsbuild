@@ -7,6 +7,7 @@ summary: 拆解 generateRspackConfig、createCompiler 与 build，看清 dev/bui
 digest: 这是源码阅读的主干：配置经过 modifyBundlerChain 与 modifyRspackConfig 变成 Rspack 配置，再创建 Compiler，最后 run/watch 触发各阶段 hook。本文按真实调用链逐段分析。
 demo: demos/05-pipeline-lab.html
 demoTitle: 构建流水线：逐步播放 dev / build 生命周期
+group: build-tool
 ---
 
 # 04 · 编译链路：从 Rsbuild 配置到 Rspack Compiler

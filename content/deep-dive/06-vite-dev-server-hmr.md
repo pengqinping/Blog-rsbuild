@@ -6,6 +6,7 @@ order: 6
 level: 进阶
 summary: 逐行读 server/index.ts、moduleGraph.ts、hmr.ts 与 client.ts，讲清 Vite 的请求管线、模块图失效和 HMR 边界传播算法。
 digest: Vite 的开发体验几乎是"理所当然"的快，但这份快背后是一套精密的编排：Connect 中间件顺序、模块图的软/硬失效、从变更点向上寻找 HMR 边界的传播算法、以及客户端如何拼接带时间戳的 URL。这一篇按真实调用链把这些代码走一遍，你会明白一次保存到底触发了什么。
+group: build-tool
 ---
 
 # 06 · Vite dev server 与 HMR：从请求到热更新

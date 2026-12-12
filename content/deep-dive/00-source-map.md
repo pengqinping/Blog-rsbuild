@@ -7,6 +7,7 @@ summary: 一张地图看清 packages/core/src 的目录职责与推荐阅读顺�
 digest: Rsbuild 的源码不算大，但模块之间环环相扣。本文先建立整体地图：实例、上下文、配置、插件、编译器、服务器各在哪个文件，再给出一条不会迷路的阅读路径。
 demo: demos/03-source-map.html
 demoTitle: 源码地图：点击模块看职责与调用关系
+group: build-tool
 ---
 
 # 00 · 源码地图：从哪里开始读 Rsbuild

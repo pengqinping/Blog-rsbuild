@@ -5,6 +5,7 @@ num: "O2"
 order: 31
 summary: 沿真实源码走一遍 Oxc 的核心链路：Parser::parse 的单遍流程、Scoping 的索引化符号表、Traverse 的分发机制与 transform 顺序依赖。
 digest: 这一篇不再讲概念，直接读源码。我们从 oxc_parser 的 parse() 入口出发，看它如何用 arena 和单遍扫描产出 AST；再进 oxc_semantic 看 Scoping 怎样用 ID 索引组织符号与引用；然后钻进 oxc_transformer，理解「一次遍历、多 transform 分发」的具体实现与顺序依赖；最后看 minifier 与 codegen 的职责。所有代码片段均对照 oxc 仓库 main 分支。
+group: compiler
 ---
 
 # 09 · Oxc 源码细读：parser、semantic、transformer 与 minifier

@@ -17,9 +17,9 @@
   </nav>
 </header>
 <main class="article">
-  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / 12 · Webpack 源码解析：compiler、compilation 与 Tapable</div>
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / <a href="../deep-dive/index.html#deep-dive-bundler">打包器 · Bundler</a> / 12 · Webpack 源码解析：compiler、compilation 与 Tapable</div>
   <div class="article-head">
-    <span class="badge dark">源码</span>
+    <span class="badge blue">打包器</span>
     <h1>12 · Webpack 源码解析：compiler、compilation 与 Tapable</h1>
     <p class="digest">Webpack 在 2026 年更多是「参照系」——Vite、Rspack、Rsbuild 的很多设计都是在对它做取舍。理解 Webpack 的 compiler / compilation / Tapable 模型，能让你看懂后来者为什么要那样设计。本文基于 Webpack 5.113.0 的真实源码，沿 Compiler.js 走一遍 run/watch → compile → emit 的完整链路，并讲清 hook 体系与 child compiler。</p>
   </div>
@@ -269,7 +269,7 @@ for (const { name, source, info } of compilation.getAssets()) {
     <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
   </section><div class="article-nav">
     <a class="prev" href="../deep-dive/11-rolldown-internals.html">← 11 · Rolldown 源码细读：scan、link 与 generate 三阶段</a>
-    <span></span>
+    <a class="next" href="../deep-dive/index.html#deep-dive-build-tool">构建工具 · Build Tool →</a>
   </div></article>
   </div>
 </main>

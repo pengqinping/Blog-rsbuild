@@ -6,6 +6,7 @@ order: 2
 level: 高级
 summary: 逐文件拆开 esbuild：两遍 parser、part 级 tree shaking、跨 chunk hash、并行打印与符号压缩。
 digest: 上一篇讲了 scan / compile 的骨架，这篇进肉里。你会看到 js_parser.go 为什么坚持只做两遍、scope tree 为什么不挂在 AST 上、linker 如何用 symbol link 实现作用域提升、tree shaking 为什么以 part 为单位，以及包含 hash 的文件名是怎么在并行生成中保持确定的。
+group: compiler
 ---
 
 # 02 · esbuild 源码细读：parser、linker 与 printer

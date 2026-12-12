@@ -7,6 +7,7 @@ summary: Rsbuild core 自己不写 AST 遍历；AST 解析分布在 jiti、Rspac
 digest: 很多人以为「构建工具一定会解析 AST」。放到 Rsbuild 里，答案要分层看：core 是配置编排器，处理的是普通对象和 hook 链；真正的 JS/TS AST 在 Rspack 的 Rust 侧，CSS AST 在 PostCSS，HTML 则是标签对象数组。这篇文章把每一层的真实代码和扩展入口对齐。
 demo: demos/07-ast-lab.html
 demoTitle: AST 层级探测器：同一份输入，不同层看到什么
+group: build-tool
 ---
 
 # 08 · Rsbuild 与 AST：语法树到底发生在哪一层

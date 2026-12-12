@@ -7,6 +7,7 @@ summary: 深入 hooks.ts、pluginManager.ts 与 initPluginAPI：hook 分组、ch
 digest: Rsbuild 的插件系统由三块组成：hook 容器、插件管理器和插件 API。本文结合真实源码解释 pre/default/post 排序、callChain 与 callBatch 的区别，以及 api 方法如何映射到内部 hook。
 demo: demos/04-hook-lab.html
 demoTitle: Hook 实验室：pre/default/post 与 callChain / callBatch
+group: build-tool
 ---
 
 # 03 · 插件系统：hook 是怎么跑起来的
