@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="模块图是构建系统的中枢。依赖解析决定图里有什么节点，Tree Shaking 决定哪些节点能删，分包决定节点怎么组合成产物。理解这三件事，就理解了生产构建的一半。">
+<title>03 · 模块图、依赖解析、Tree Shaking 与分包 · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../foundation/index.html">构建体系概览</a> / 03 · 模块图、依赖解析、Tree Shaking 与分包</div>
+  <div class="article-head">
+    
+    <h1>03 · 模块图、依赖解析、Tree Shaking 与分包</h1>
+    <p class="digest">模块图是构建系统的中枢。依赖解析决定图里有什么节点，Tree Shaking 决定哪些节点能删，分包决定节点怎么组合成产物。理解这三件事，就理解了生产构建的一半。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#模块图是中枢">模块图是中枢</a><a href="#依赖解析-从字符串到真实文件">依赖解析：从字符串到真实文件</a><a href="#esm-为什么让优化变简单">ESM 为什么让优化变简单</a><a href="#tree-shaking-删除未使用的代码">Tree Shaking：删除未使用的代码</a><a href="#code-splitting-把图切成-chunk">Code Splitting：把图切成 chunk</a><a href="#dev-为什么不打包也能跑">dev 为什么不打包也能跑</a><a href="#产物里的-chunk-关系">产物里的 chunk 关系</a><a href="#小结">小结</a></aside>
+    <article class="markdown"><h1 id="03-模块图-依赖解析-tree-shaking-与分包">03 · 模块图、依赖解析、Tree Shaking 与分包</h1>
+<h2 id="模块图是中枢">模块图是中枢</h2>
+<p>从入口开始，构建系统不断做同一件事：</p>
+<div class="code-block"><pre><code>入口 → 解析依赖 → 找到新模块 → 再解析它的依赖 → ……</code></pre></div>
+<p>最终得到一张有向图：</p>
+<div class="code-block"><pre><code>index.ts
+├── style.scss
+├── @/components/Button.tsx
+│   ├── ./Button.module.scss
+│   └── react
+└── lodash-es/debounce</code></pre></div>
+<p>这张图就是 <strong>module graph</strong>。后面所有优化都基于它：</p>
+<ul>
+<li>Tree Shaking：图里哪些导出没人用</li>
+<li>Code Splitting：哪些模块可以单独成 chunk</li>
+<li>HMR：某个模块变了，影响哪些边界</li>
+<li>缓存：哪些模块可以复用上次结果</li>
+</ul>
+<h2 id="依赖解析-从字符串到真实文件">依赖解析：从字符串到真实文件</h2>
+<p><code class="inline">import { Button } from '@/components'</code> 里的字符串不能直接当文件路径用，需要经过 resolver：</p>
+<div class="table-wrap"><table><thead><tr><th>写法</th><th>解析规则</th></tr></thead><tbody><tr><td><code class="inline">./foo</code></td><td>相对当前文件</td></tr><tr><td><code class="inline">@/components</code></td><td>别名（alias）映射到源码目录</td></tr><tr><td><code class="inline">react</code></td><td>从 <code class="inline">node_modules</code> 查找</td></tr><tr><td><code class="inline">pkg/subpath</code></td><td>看 <code class="inline">package.json</code> 的 <code class="inline">exports</code></td></tr><tr><td><code class="inline">#internal</code></td><td>package imports</td></tr></tbody></table></div>
+<p>解析还要处理：</p>
+<ul>
+<li>扩展名补全（<code class="inline">.js/.ts/.tsx/.json</code>）</li>
+<li>目录入口（<code class="inline">index.js</code>）</li>
+<li>条件导出（<code class="inline">import</code> / <code class="inline">require</code> / <code class="inline">browser</code>）</li>
+<li>ESM 与 CommonJS 互认</li>
+</ul>
+<p><strong>为什么重要</strong>：同一个包名在不同工具下解析到不同文件，是「构建结果不一致」的常见原因。整机层的配置（<code class="inline">resolve.alias</code>、<code class="inline">source.alias</code>）最终都会落到内核的 resolver 上。</p>
+<h2 id="esm-为什么让优化变简单">ESM 为什么让优化变简单</h2>
+<p>CommonJS 是运行时加载：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">const { foo } = require('./mod') // 运行时才知道 mod 导出什么</code></pre></div>
+<p>ESM 是静态结构：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">import { foo } from './mod' // 解析阶段就能确定</code></pre></div>
+<p>静态结构让构建系统可以在打包前就构建完整模块图，并确定：</p>
+<ul>
+<li>谁依赖谁</li>
+<li>哪些导出被使用</li>
+<li>哪些副作用必须保留</li>
+</ul>
+<p>这就是 Tree Shaking 的前提。</p>
+<h2 id="tree-shaking-删除未使用的代码">Tree Shaking：删除未使用的代码</h2>
+<p>Tree Shaking 不是「字符串删除」，而是基于模块图的静态分析：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">// math.js
+export function add(a, b) { return a + b }
+export function mul(a, b) { return a * b } // 没人 import
+
+// index.js
+import { add } from './math'
+console.log(add(1, 2))</code></pre></div>
+<p>如果 <code class="inline">mul</code> 没有副作用，就可以从产物中移除。</p>
+<p>判定能不能删，主要看：</p>
+<div class="table-wrap"><table><thead><tr><th>信号</th><th>作用</th></tr></thead><tbody><tr><td><code class="inline">sideEffects: false</code></td><td>package.json 声明整个包无副作用</td></tr><tr><td><code class="inline">/<em>#__PURE__</em>/</code></td><td>标注某次调用可安全删除</td></tr><tr><td>顶层副作用代码</td><td>阻止整个模块被删</td></tr><tr><td>re-export 链</td><td>影响导出是否能被追踪</td></tr></tbody></table></div>
+<p>常见坑：</p>
+<ul>
+<li>样式导入被当成副作用，不能随便删</li>
+<li>某些库用 CommonJS 发布，Tree Shaking 效果差</li>
+<li>动态属性访问让静态分析失效</li>
+</ul>
+<h2 id="code-splitting-把图切成-chunk">Code Splitting：把图切成 chunk</h2>
+<p>切分通常来自三种方式：</p>
+<ol>
+<li><strong>多入口</strong>：每个 entry 一个初始 chunk</li>
+<li><strong>动态 import</strong>：<code class="inline">import('./page')</code> 产生异步 chunk</li>
+<li><strong>共享提取</strong>：多个入口共用的模块抽成 vendor chunk</li>
+</ol>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">const Page = () =&gt; import('./Page') // 这里产生一个异步 chunk</code></pre></div>
+<p>切分目标：</p>
+<ul>
+<li>首屏只加载必要代码</li>
+<li>公共依赖不重复打包</li>
+<li>chunk 文件名带 hash，便于长期缓存</li>
+<li>chunk 大小适中，避免过多请求</li>
+</ul>
+<h2 id="dev-为什么不打包也能跑">dev 为什么不打包也能跑</h2>
+<p>早期 Vite 的开发服务器走 unbundled 路线：</p>
+<div class="code-block"><pre><code>浏览器请求 /src/main.ts
+  → dev server 转换 TS → JS
+  → 浏览器解析 import，再逐个请求依赖</code></pre></div>
+<p>这要求浏览器原生支持 ESM，也要求依赖预构建（把 CommonJS 依赖提前处理成 ESM）。</p>
+<p>Bundle-based dev server（Webpack / Rspack / Rsbuild）则相反：开发期也先打包到内存，再提供给浏览器。</p>
+<p>两条路线的取舍：</p>
+<div class="table-wrap"><table><thead><tr><th>维度</th><th>Unbundled dev</th><th>Bundle-based dev</th></tr></thead><tbody><tr><td>启动速度</td><td>极快</td><td>随项目变大变慢</td></tr><tr><td>HMR 粒度</td><td>模块级</td><td>通常也是模块级，但依赖重新构建</td></tr><tr><td>dev/prod 一致性</td><td>较弱</td><td>强</td></tr><tr><td>对浏览器要求</td><td>需要原生 ESM</td><td>无特殊要求</td></tr></tbody></table></div>
+<p>Vite 8 用 Rolldown 统一内核，本质上是在保留整机层体验的同时，减少两条链路的行为差异。</p>
+<h2 id="产物里的-chunk-关系">产物里的 chunk 关系</h2>
+<p>一次多入口 + 动态导入的构建，产物可能像：</p>
+<div class="code-block"><pre><code>dist/
+├── index.html          → index.js + shared.js
+├── admin.html          → admin.js + shared.js
+├── index.js
+├── admin.js
+├── shared.js           → 两个入口共用
+└── page-async.js       → 由动态 import 产生</code></pre></div>
+<p>理解模块图后，这张结构就不是 magic 了：入口决定初始 chunk，动态 import 决定异步 chunk，共享节点决定 shared chunk。</p>
+<h2 id="小结">小结</h2>
+<ul>
+<li>模块图是构建系统的中枢，优化都建立在它之上</li>
+<li>resolver 决定图里有哪些节点，整机配置最终落到内核 resolver</li>
+<li>Tree Shaking 依赖 ESM 静态结构，副作用判断是关键</li>
+<li>Code Splitting 是图的切分，不是简单的文件复制</li>
+<li>dev 是否打包只是策略差异，模块图始终存在</li>
+</ul>
+<p>深挖卷会从源码角度拆解 Rspack 和 Rolldown 如何构建 module graph、如何做 DCE 与 chunk 生成。</p><div class="article-nav">
+    <a class="prev" href="../foundation/02-kernels-and-machines.html">← 02 · 内核与整机：bundler、build tool、compiler 的分层</a>
+    <a class="next" href="../foundation/04-ast-and-compilation.html">04 · AST 与编译层：parser、transformer、minifier →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

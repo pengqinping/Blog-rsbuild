@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="Rsbuild 的配置是「语义化」的：你描述想要什么，而不是描述 loader 规则。本文逐组讲解高频配置项、合并规则，并配一个可交互的配置实验台。">
+<title>03 · 核心配置详解与配置实验台 · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / 03 · 核心配置详解与配置实验台</div>
+  <div class="article-head">
+    <span class="badge dark">源码</span>
+    <h1>03 · 核心配置详解与配置实验台</h1>
+    <p class="digest">Rsbuild 的配置是「语义化」的：你描述想要什么，而不是描述 loader 规则。本文逐组讲解高频配置项、合并规则，并配一个可交互的配置实验台。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#配置的分组">配置的分组</a><a href="#高频配置逐组说明">高频配置逐组说明</a><a href="#base">base</a><a href="#source">source</a><a href="#output">output</a><a href="#html">html</a><a href="#server">server</a><a href="#dev">dev</a><a href="#performance">performance</a><a href="#tools">tools</a><a href="#配置合并规则">配置合并规则</a><a href="#下面这个实验台">下面这个实验台</a></aside>
+    <article class="markdown"><h1 id="03-核心配置详解与配置实验台">03 · 核心配置详解与配置实验台</h1>
+<h2 id="配置的分组">配置的分组</h2>
+<p>Rsbuild 的配置按职责分成若干顶层字段，官方文档的配置总览也是这样组织的：</p>
+<div class="table-wrap"><table><thead><tr><th>分组</th><th>关注点</th><th>常见字段</th></tr></thead><tbody><tr><td>base</td><td>全局</td><td><code class="inline">root</code>、<code class="inline">mode</code>、<code class="inline">plugins</code>、<code class="inline">environments</code>、<code class="inline">splitChunks</code></td></tr><tr><td>source</td><td>源码输入</td><td><code class="inline">entry</code>、<code class="inline">include</code>、<code class="inline">exclude</code>、<code class="inline">define</code>、<code class="inline">decorators</code>、<code class="inline">transformImport</code></td></tr><tr><td>output</td><td>产物</td><td><code class="inline">distPath</code>、<code class="inline">assetPrefix</code>、<code class="inline">minify</code>、<code class="inline">sourceMap</code>、<code class="inline">filenameHash</code>、<code class="inline">polyfill</code>、<code class="inline">target</code></td></tr><tr><td>html</td><td>HTML 生成</td><td><code class="inline">title</code>、<code class="inline">template</code>、<code class="inline">tags</code>、<code class="inline">inject</code>、<code class="inline">mountId</code>、<code class="inline">meta</code></td></tr><tr><td>server</td><td>开发/预览服务器</td><td><code class="inline">port</code>、<code class="inline">host</code>、<code class="inline">proxy</code>、<code class="inline">headers</code>、<code class="inline">publicDir</code>、<code class="inline">historyApiFallback</code></td></tr><tr><td>dev</td><td>开发体验</td><td><code class="inline">hmr</code>、<code class="inline">lazyCompilation</code>、<code class="inline">writeToDisk</code>、<code class="inline">watchFiles</code></td></tr><tr><td>performance</td><td>性能与资源加载</td><td><code class="inline">buildCache</code>、<code class="inline">prefetch</code>、<code class="inline">preload</code>、<code class="inline">removeConsole</code>、<code class="inline">printFileSize</code></td></tr><tr><td>tools</td><td>底层定制</td><td><code class="inline">rspack</code>、<code class="inline">bundlerChain</code>、<code class="inline">swc</code>、<code class="inline">postcss</code>、<code class="inline">htmlPlugin</code></td></tr></tbody></table></div>
+<h2 id="高频配置逐组说明">高频配置逐组说明</h2>
+<h3 id="base">base</h3>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export default defineConfig({
+  root: process.cwd(),   // 项目根目录
+  mode: 'production',    // development | production | none
+  plugins: [pluginReact()],
+});</code></pre></div>
+<p><code class="inline">mode</code> 决定内置的优化开关；通常不用手写，CLI 会按 <code class="inline">dev</code> / <code class="inline">build</code> 自动设置。</p>
+<h3 id="source">source</h3>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export default defineConfig({
+  source: {
+    entry: {
+      main: './src/index.tsx',
+      admin: './src/admin/index.tsx',
+    },
+    define: {
+      __APP_VERSION__: JSON.stringify('1.0.0'),
+    },
+    transformImport: [
+      { libraryName: 'lodash-es', libraryDirectory: '', camel2DashComponentName: false },
+    ],
+  },
+});</code></pre></div>
+<ul>
+<li><code class="inline">entry</code> 支持字符串、数组和对象；对象形式会为每个 key 生成一份 HTML（可通过 <code class="inline">html: false</code> 关闭）。</li>
+<li><code class="inline">define</code> 做编译期常量替换，适合注入环境变量。</li>
+<li><code class="inline">include</code> / <code class="inline">exclude</code> 控制哪些文件进入 SWC 转译，monorepo 中常需要补充 <code class="inline">include</code>。</li>
+</ul>
+<h3 id="output">output</h3>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export default defineConfig({
+  output: {
+    distPath: { root: 'dist', js: 'static/js', css: 'static/css' },
+    assetPrefix: '/assets/',
+    minify: true,
+    sourceMap: { js: 'source-map', css: true },
+    filenameHash: true,
+    target: 'web',
+  },
+});</code></pre></div>
+<ul>
+<li><code class="inline">assetPrefix</code> 决定静态资源 URL 前缀，部署到 CDN 时必配。</li>
+<li><code class="inline">minify</code> 在 build 时开启；dev 默认关闭以保证调试速度。</li>
+<li><code class="inline">sourceMap</code> 可以分别控制 JS 与 CSS。</li>
+<li><code class="inline">target</code> 支持 <code class="inline">web</code>、<code class="inline">node</code>、<code class="inline">web-worker</code>，也是多环境构建的基础。</li>
+</ul>
+<h3 id="html">html</h3>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export default defineConfig({
+  html: {
+    title: '管理后台',
+    template: './src/index.html',
+    inject: 'body',
+    tags: [
+      { tag: 'script', attrs: { src: 'https://example.com/sdk.js' }, append: false },
+    ],
+  },
+});</code></pre></div>
+<p><code class="inline">html.tags</code>、<code class="inline">modifyHTMLTags</code>、<code class="inline">modifyHTML</code> 都会影响最终 HTML，顺序是：</p>
+<div class="code-block"><pre><code>modifyHTMLTags → html.tags → modifyHTML</code></pre></div>
+<h3 id="server">server</h3>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export default defineConfig({
+  server: {
+    port: 3001,
+    proxy: {
+      '/api': 'http://localhost:8080',
+    },
+    headers: { 'X-Frame-Options': 'SAMEORIGIN' },
+    publicDir: './public',
+  },
+});</code></pre></div>
+<p><code class="inline">server.publicDir</code> 中的文件会原样拷贝到产物根目录，适合放 favicon、robots.txt。</p>
+<h3 id="dev">dev</h3>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export default defineConfig({
+  dev: {
+    hmr: true,
+    lazyCompilation: true,
+    watchFiles: [{ paths: ['./src/**/*.md'], type: 'reload' }],
+  },
+});</code></pre></div>
+<p><code class="inline">lazyCompilation</code> 在大项目中能显著缩短首次启动时间：只编译当前访问的入口。</p>
+<h3 id="performance">performance</h3>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export default defineConfig({
+  performance: {
+    buildCache: true,
+    prefetch: true,
+    printFileSize: { detail: true },
+    removeConsole: ['debug', 'log'],
+  },
+});</code></pre></div>
+<p><code class="inline">buildCache</code> 会复用上一次构建的缓存，CI 中配合 <code class="inline">node_modules/.cache</code> 缓存目录效果明显。</p>
+<h3 id="tools">tools</h3>
+<p>当你真的需要操作底层 Rspack 时才用它：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export default defineConfig({
+  tools: {
+    rspack(config) {
+      config.optimization ||= {};
+      config.optimization.minimize = false;
+    },
+    bundlerChain(chain) {
+      chain.module.rule('md').test(/\.md$/).use('raw').loader('raw-loader');
+    },
+  },
+});</code></pre></div>
+<p><code class="inline">tools.bundlerChain</code> 基于 rspack-chain，适合链式修改；<code class="inline">tools.rspack</code> 拿到的是最终配置对象。注意插件的 <code class="inline">modifyRspackConfig</code> hook 执行<strong>早于</strong> <code class="inline">tools.rspack</code>。</p>
+<h2 id="配置合并规则">配置合并规则</h2>
+<p>Rsbuild 内部会按这个顺序得到最终配置：</p>
+<div class="code-block"><pre><code>默认配置（defaultConfig.ts）
+  ← 用户配置（rsbuild.config.ts）
+  ← modifyRsbuildConfig（插件）
+  ← modifyEnvironmentConfig（插件，按环境）
+  ← 环境变量注入（.env 中的公开变量并入 source.define）</code></pre></div>
+<p>数组字段（如 <code class="inline">plugins</code>、<code class="inline">dev.watchFiles</code>）通常是<strong>追加</strong>，对象字段是<strong>深合并</strong>。源码中的 <code class="inline">mergeConfig.ts</code> 使用 <code class="inline">rspack-merge</code> 实现这一点。</p>
+<p>一个实用技巧：用 <code class="inline">rsbuild inspect</code> 查看合并后的结果，比反复猜配置生效没有生效快得多。</p>
+<div class="code-block"><div class="code-lang">bash</div><pre><code class="language-bash">npx rsbuild inspect</code></pre></div>
+<h2 id="下面这个实验台">下面这个实验台</h2>
+<p>下面的 Demo 把「用户配置 → 默认配置 → 归一化结果 → Rspack 配置」这条链路做成可操作的模拟器。切换开关，观察每一项配置如何改变右侧结果。</p>
+<p>试试：</p>
+<ol>
+<li>打开 <code class="inline">minify</code>，看产物文件名和体积变化；</li>
+<li>切换 <code class="inline">target</code> 为 <code class="inline">node</code>，看 HTML 是否还生成；</li>
+<li>添加多个 entry，观察产物列表；</li>
+<li>修改 <code class="inline">assetPrefix</code>，看资源 URL 前缀。</li>
+</ol><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · 配置实验台：从 Rsbuild 配置到 Rspack 配置</h2><a class="demo-open" href="../demos/01-config-lab.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/01-config-lab.html" title="配置实验台：从 Rsbuild 配置到 Rspack 配置" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <a class="prev" href="../deep-dive/02-quick-start.html">← 02 · 快速上手：五分钟跑通第一个项目</a>
+    <a class="next" href="../deep-dive/04-plugins.html">04 · 插件与框架接入：写第一个 Rsbuild 插件 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

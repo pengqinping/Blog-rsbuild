@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="Rsbuild 是基于 Rspack 的现代构建工具。它把底层 bundler 的复杂度封装成语义化配置，同时保留插件系统的扩展性。读完这篇你会知道它和 Vite、webpack、CRA 的区别，以及什么时候该选它。">
+<title>01 · 认识 Rsbuild：它到底解决了什么问题 · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / 01 · 认识 Rsbuild：它到底解决了什么问题</div>
+  <div class="article-head">
+    <span class="badge dark">源码</span>
+    <h1>01 · 认识 Rsbuild：它到底解决了什么问题</h1>
+    <p class="digest">Rsbuild 是基于 Rspack 的现代构建工具。它把底层 bundler 的复杂度封装成语义化配置，同时保留插件系统的扩展性。读完这篇你会知道它和 Vite、webpack、CRA 的区别，以及什么时候该选它。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#一句话定位">一句话定位</a><a href="#为什么会出现-rsbuild">为什么会出现 Rsbuild</a><a href="#核心特性">核心特性</a><a href="#1-语义化配置">1. 语义化配置</a><a href="#2-开发-生产一致性">2. 开发/生产一致性</a><a href="#3-生态兼容">3. 生态兼容</a><a href="#4-性能">4. 性能</a><a href="#5-多环境与微前端">5. 多环境与微前端</a><a href="#和-vite-webpack-cra-怎么选">和 Vite / webpack / CRA 怎么选</a><a href="#接下来读什么">接下来读什么</a></aside>
+    <article class="markdown"><h1 id="01-认识-rsbuild-它到底解决了什么问题">01 · 认识 Rsbuild：它到底解决了什么问题</h1>
+<h2 id="一句话定位">一句话定位</h2>
+<p>Rsbuild 是<strong>基于 Rspack 的 Web 构建工具</strong>：提供开发服务器、命令行、合理的默认配置和插件系统，让你开箱即用地构建前端应用。</p>
+<p>它位于 Rstack 工具链的中层：</p>
+<div class="table-wrap"><table><thead><tr><th>层次</th><th>工具</th><th>职责</th></tr></thead><tbody><tr><td>底层打包器</td><td>Rspack</td><td>Rust 实现的 bundler，负责模块解析、依赖图、产物生成</td></tr><tr><td>构建工具</td><td><strong>Rsbuild</strong></td><td>封装 Rspack，提供配置、插件、dev server、CLI</td></tr><tr><td>上层框架工具</td><td>Rslib / Rspress / Rsdoctor</td><td>库构建、静态站点、构建分析</td></tr></tbody></table></div>
+<p><code class="inline">@rsbuild/core</code> 的 <code class="inline">package.json</code> 里只有一个运行时核心依赖：<code class="inline">@rspack/core</code>。这说明 Rsbuild 自身并不实现打包算法，它做的是<strong>配置编排与生命周期管理</strong>。</p>
+<blockquote>教程基准：<code class="inline">@rsbuild/core</code> 2.3.10，要求 Node.js <code class="inline">^20.19.0 || &gt;=22.12.0</code>。</blockquote>
+<h2 id="为什么会出现-rsbuild">为什么会出现 Rsbuild</h2>
+<p>使用原生 Rspack 或 webpack 时，一个能跑的项目通常需要自己拼装：</p>
+<ul>
+<li>loader：处理 TS/JSX、CSS、图片、字体；</li>
+<li>plugin：生成 HTML、压缩、Source Map、资源内联；</li>
+<li>配置：devtool、target、browserslist、dev server、HMR；</li>
+<li>还要保证开发环境与生产环境行为一致。</li>
+</ul>
+<p>Rsbuild 把这些工作做成<strong>默认配置 + 内置插件</strong>。例如源码中 <code class="inline">createRsbuild.ts</code> 的 <code class="inline">applyDefaultPlugins</code> 一次性注册了三十多个内置插件：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">function applyDefaultPlugins(pluginManager, context) {
+  pluginManager.addPlugins([
+    pluginBasic(),
+    pluginEntry(),
+    pluginSourceMap(),
+    pluginCache(),
+    pluginTarget(),
+    pluginOutput(),
+    pluginResolve(),
+    pluginFileSize(context),
+    pluginCleanOutput(),
+    pluginAsset(),
+    pluginHtml(context),
+    pluginDefine(),
+    pluginCss(),
+    pluginMinimize(),
+    pluginSwc(),
+    pluginSplitChunks(),
+    pluginServer(),
+    // ...还有更多
+  ]);
+}</code></pre></div>
+<p>所以你写五行配置就能得到完整能力，而需要定制时又可以通过插件修改内部生成的 Rspack 配置。</p>
+<h2 id="核心特性">核心特性</h2>
+<h3 id="1-语义化配置">1. 语义化配置</h3>
+<p>你写的是 <code class="inline">source.entry</code>、<code class="inline">output.minify</code>、<code class="inline">html.title</code>、<code class="inline">server.proxy</code> 这类<strong>面向意图</strong>的配置，而不是直接操作 <code class="inline">module.rules</code> 与 <code class="inline">optimization</code>。</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export default {
+  source: { entry: { main: './src/index.ts' } },
+  output: { distPath: { root: 'dist' }, minify: true },
+  html: { title: '我的应用' },
+};</code></pre></div>
+<p>这些配置最终会被转换成 Rspack 的 <code class="inline">entry</code>、<code class="inline">output</code>、<code class="inline">module.rules</code>、<code class="inline">plugins</code>。转换链路会在源码解析篇详细展开。</p>
+<h3 id="2-开发-生产一致性">2. 开发/生产一致性</h3>
+<p>Rsbuild 在开发和生产环境都使用 Rspack 打包，不像 Vite 开发期用原生 ESM、生产期用 Rollup。好处是<strong>你在开发时看到的就是接近产物的行为</strong>，少见「本地好好的，线上炸了」。</p>
+<h3 id="3-生态兼容">3. 生态兼容</h3>
+<ul>
+<li>兼容大多数 webpack 插件；</li>
+<li>兼容所有 Rspack 插件；</li>
+<li>通过官方插件支持 React、Vue、Preact、Svelte、Solid；</li>
+<li>也支持 Sass、Less、Tailwind CSS、Babel、ESLint、类型检查等。</li>
+</ul>
+<h3 id="4-性能">4. 性能</h3>
+<p>底层 Rspack 是 Rust 实现，配合 SWC 做转译、Lightning CSS 做样式处理。官方 benchmark 中，大型 React 项目的冷启动、构建与 HMR 都明显快于基于 JS 的 bundler。</p>
+<h3 id="5-多环境与微前端">5. 多环境与微前端</h3>
+<p><code class="inline">environments</code> 允许一次构建产出多份配置（比如 web 与 SSR node 产物）；Rsbuild 团队与 Module Federation 团队协作，提供一等公民支持。</p>
+<h2 id="和-vite-webpack-cra-怎么选">和 Vite / webpack / CRA 怎么选</h2>
+<div class="table-wrap"><table><thead><tr><th>维度</th><th>Rsbuild</th><th>Vite</th><th>webpack</th><th>CRA / Vue CLI</th></tr></thead><tbody><tr><td>底层</td><td>Rspack</td><td>Rollup + ESM</td><td>webpack</td><td>webpack</td></tr><tr><td>默认配置</td><td>丰富</td><td>精简</td><td>需自行拼装</td><td>丰富但固化</td></tr><tr><td>开发/生产一致性</td><td>高</td><td>中</td><td>高</td><td>高</td></tr><tr><td>插件生态</td><td>webpack/Rspack 兼容</td><td>Rollup</td><td>最丰富</td><td>受限</td></tr><tr><td>框架耦合</td><td>无，靠插件</td><td>无</td><td>无</td><td>与框架绑定</td></tr><tr><td>适合场景</td><td>中大型应用、迁移 webpack</td><td>轻量应用、快速原型</td><td>复杂定制</td><td>旧项目维护</td></tr></tbody></table></div>
+<p>一个简单的判断：</p>
+<ul>
+<li>追求极简上手、项目较新且插件需求少 → Vite 也很好；</li>
+<li>已有大量 webpack 插件/loader，想提速 → <strong>Rsbuild 迁移成本最低</strong>；</li>
+<li>需要微前端、多环境产物、企业级构建规范 → Rsbuild 更从容。</li>
+</ul>
+<h2 id="接下来读什么">接下来读什么</h2>
+<p>建议按这个顺序继续：</p>
+<ol>
+<li><strong>快速上手</strong>：跑通 dev / build / preview；</li>
+<li><strong>核心配置详解</strong>：理解配置分组与合并规则，动手玩配置实验台；</li>
+<li><strong>插件与框架接入</strong>：写第一个自己的插件；</li>
+<li><strong>高级能力</strong>：多环境、模块联邦、性能优化；</li>
+<li>然后进入「源码解析」系列，看这些能力是怎么实现的。</li>
+</ol><div class="article-nav">
+    <span></span>
+    <a class="next" href="../deep-dive/02-quick-start.html">02 · 快速上手：五分钟跑通第一个项目 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

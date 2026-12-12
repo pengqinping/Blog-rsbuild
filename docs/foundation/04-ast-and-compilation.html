@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="AST 是编译层的核心，但不是整机层的核心。理解 parse → traverse → transform → generate 这条流水线，就能判断哪些需求该写插件、哪些需求该下沉到 Oxc / SWC / Babel 层。">
+<title>04 · AST 与编译层：parser、transformer、minifier · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../foundation/index.html">构建体系概览</a> / 04 · AST 与编译层：parser、transformer、minifier</div>
+  <div class="article-head">
+    
+    <h1>04 · AST 与编译层：parser、transformer、minifier</h1>
+    <p class="digest">AST 是编译层的核心，但不是整机层的核心。理解 parse → traverse → transform → generate 这条流水线，就能判断哪些需求该写插件、哪些需求该下沉到 Oxc / SWC / Babel 层。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#什么是-ast">什么是 AST</a><a href="#编译层的四步流水线">编译层的四步流水线</a><a href="#js-生态里的几套-ast-实现">JS 生态里的几套 AST 实现</a><a href="#css-也有-ast">CSS 也有 AST</a><a href="#谁真的在碰-ast">谁真的在碰 AST</a><a href="#ast-与模块图的分工">AST 与模块图的分工</a><a href="#为什么整机层不自己解析-ast">为什么整机层不自己解析 AST</a><a href="#小结">小结</a></aside>
+    <article class="markdown"><h1 id="04-ast-与编译层-parser-transformer-minifier">04 · AST 与编译层：parser、transformer、minifier</h1>
+<h2 id="什么是-ast">什么是 AST</h2>
+<p>AST（Abstract Syntax Tree，抽象语法树）是源码的结构化表示：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">const a = 1 + 2</code></pre></div>
+<p>会被解析成类似：</p>
+<div class="code-block"><pre><code>VariableDeclaration
+└─ VariableDeclarator a
+   └─ BinaryExpression +
+      ├─ NumericLiteral 1
+      └─ NumericLiteral 2</code></pre></div>
+<p>有了结构，工具才能可靠地做：</p>
+<ul>
+<li>语法降级（TS → JS，JSX → JS）</li>
+<li>代码转换（装饰器、按路径自动导入）</li>
+<li>静态分析（Tree Shaking、副作用判断）</li>
+<li>压缩（重命名、常量折叠、死代码消除）</li>
+</ul>
+<h2 id="编译层的四步流水线">编译层的四步流水线</h2>
+<p>几乎所有编译器都遵循：</p>
+<div class="code-block"><pre><code>parse → traverse → transform → generate</code></pre></div>
+<div class="table-wrap"><table><thead><tr><th>步骤</th><th>做什么</th><th>代表</th></tr></thead><tbody><tr><td>parse</td><td>字符流 → AST</td><td>Oxc parser、SWC parser、Babel parser</td></tr><tr><td>traverse</td><td>遍历节点，收集信息</td><td>visitor 模式</td></tr><tr><td>transform</td><td>改写节点</td><td>Babel plugin、SWC transform、Oxc transformer</td></tr><tr><td>generate</td><td>AST → 代码字符串</td><td>codegen、minifier</td></tr></tbody></table></div>
+<p>以 TypeScript 转换为例：</p>
+<div class="code-block"><pre><code>const a: number = 1
+  → parse → TypeAnnotation 节点
+  → transform → 移除类型节点
+  → generate → const a = 1</code></pre></div>
+<h2 id="js-生态里的几套-ast-实现">JS 生态里的几套 AST 实现</h2>
+<div class="table-wrap"><table><thead><tr><th>工具</th><th>语言</th><th>AST 形态</th><th>生态位</th></tr></thead><tbody><tr><td>Babel</td><td>JavaScript</td><td>Babel AST（ESTree 派生）</td><td>插件最灵活，速度相对慢</td></tr><tr><td>SWC</td><td>Rust</td><td>SWC AST</td><td>Rspack 默认转换器</td></tr><tr><td>SWC Next</td><td>Rust</td><td>扁平 ESTree 风格 AST</td><td>Rspack 2.3 起接入</td></tr><tr><td>Oxc</td><td>Rust</td><td>自有 AST + semantic</td><td>Vite 8 / Rolldown 底层</td></tr></tbody></table></div>
+<p>几点值得注意：</p>
+<ul>
+<li>Babel 的强项是<strong>用户插件</strong>：写 visitor 改节点非常方便</li>
+<li>SWC / Oxc 的强项是<strong>速度</strong>：解析与转换在 Rust 侧完成</li>
+<li>SWC Next 采用扁平化 ESTree AST，目标是让 JS 也能高效写 transform 插件</li>
+<li>Oxc 不只是 parser，它还有语义分析、transformer、minifier</li>
+</ul>
+<p><strong>深挖卷会讲透</strong>：Oxc 的 parser 如何组织 token 与 trivia、semantic 如何构建符号表与作用域、transformer 如何做语法降级、minifier 如何做压缩；Rolldown 如何复用 Oxc 完成解析与代码生成。</p>
+<h2 id="css-也有-ast">CSS 也有 AST</h2>
+<p>CSS 不是字符串拼接，也有完整语法树：</p>
+<div class="code-block"><div class="code-lang">css</div><pre><code class="language-css">.btn { width: 16px; }</code></pre></div>
+<p>在 PostCSS 里是：</p>
+<div class="code-block"><pre><code>Root
+└─ Rule selector=".btn"
+   └─ Declaration prop="width"
+      └─ Value "16px"</code></pre></div>
+<p>对应工具：</p>
+<ul>
+<li><strong>PostCSS</strong>：JavaScript 实现，插件生态成熟</li>
+<li><strong>Lightning CSS</strong>：Rust 实现，负责降级、压缩、CSS Modules 等</li>
+</ul>
+<p>在 Rsbuild 里，<code class="inline">tools.postcss</code> 是可写 visitor 的入口；<code class="inline">builtin:lightningcss-loader</code> 则在 Rust 侧完成高性能处理。</p>
+<h2 id="谁真的在碰-ast">谁真的在碰 AST</h2>
+<p>把构建体系三层重新拿出来：</p>
+<div class="code-block"><pre><code>整机层   Vite / Rsbuild / Webpack   → 主要操作配置对象
+  ↓
+内核层   Rollup / Rspack / Rolldown → 操作模块图与 chunk
+  ↓
+编译层   Oxc / SWC / Babel / PostCSS → 操作 AST</code></pre></div>
+<p>结论：</p>
+<ul>
+<li><strong>整机层插件</strong>（<code class="inline">modifyBundlerChain</code>、<code class="inline">vite.config.ts</code> 插件）多数在改配置对象或模块加载行为</li>
+<li><strong>内核层插件</strong>（Rollup <code class="inline">transform</code>、Rspack loader）开始接近源码，但未必直接暴露 AST</li>
+<li><strong>编译层插件</strong>（Babel plugin、PostCSS plugin）才真正拿到 AST</li>
+</ul>
+<p>一个常见误区是用正则改源码。正则无法理解嵌套结构、字符串边界、注释和类型语法，容易出错。该写 AST visitor 的地方，就写 visitor。</p>
+<h2 id="ast-与模块图的分工">AST 与模块图的分工</h2>
+<p>两个阶段不要混淆：</p>
+<div class="table-wrap"><table><thead><tr><th>阶段</th><th>处理对象</th><th>典型问题</th></tr></thead><tbody><tr><td>编译层</td><td>单个文件的语法结构</td><td>TS 类型擦除、JSX 转换、语法降级</td></tr><tr><td>内核层</td><td>多个文件构成的模块图</td><td>依赖解析、Tree Shaking、分包</td></tr></tbody></table></div>
+<p>例如：</p>
+<ul>
+<li>把 <code class="inline">import { Button } from '@/components'</code> 里的 <code class="inline">@/</code> 换成真实路径：通常在 resolver / 编译插件层</li>
+<li>判断 <code class="inline">Button</code> 有没有被使用：模块图 + 静态分析层</li>
+<li>把 <code class="inline">const a: number = 1</code> 的 <code class="inline">: number</code> 去掉：AST 转换层</li>
+</ul>
+<h2 id="为什么整机层不自己解析-ast">为什么整机层不自己解析 AST</h2>
+<p>原因很实际：</p>
+<ol>
+<li><strong>重复劳动</strong>：每个整机都写 parser 没有意义</li>
+<li><strong>性能</strong>：Rust 解析器比 JS 快得多</li>
+<li><strong>一致性</strong>：dev 和 build 必须用同一套解析结果</li>
+<li><strong>生态</strong>：Babel / PostCSS 插件生态已经足够丰富</li>
+</ol>
+<p>所以整机层的职责是<strong>把正确的参数传给编译层</strong>，而不是自己重写编译器。</p>
+<h2 id="小结">小结</h2>
+<ul>
+<li>AST 是编译层的对象，不是整机层的主要对象</li>
+<li>流水线固定：parse → traverse → transform → generate</li>
+<li>想改 JS 语法树：Babel / SWC / Oxc；想改 CSS：PostCSS / Lightning CSS</li>
+<li>正则替换不是 AST 分析的替代品</li>
+<li>深挖卷会把 Oxc、SWC Next、Rolldown 的源码架构逐层拆开</li>
+</ul>
+<p>已经在深挖卷里的《Rsbuild 与 AST：语法树到底发生在哪一层》可以作为本文的具体案例继续阅读。</p><div class="article-nav">
+    <a class="prev" href="../foundation/03-module-graph.html">← 03 · 模块图、依赖解析、Tree Shaking 与分包</a>
+    <a class="next" href="../foundation/05-plugin-systems.html">05 · 插件体系：配置钩子、编译钩子与跨工具适配 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

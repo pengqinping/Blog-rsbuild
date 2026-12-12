@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Demo · 工具层级定位器</title>
+<link rel="stylesheet" href="assets/demo.css">
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+</head>
+<body>
+<div id="app" class="demo-wrap" v-cloak>
+  <div class="demo-head">
+    <span class="demo-tag">体系概览 · Demo 09</span>
+    <h1>工具层级定位器</h1>
+    <p class="demo-desc">Vite、esbuild、Rspack、Oxc 到底谁调用谁？点一个工具，看它在三层结构里的位置。</p>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <button v-for="t in tools" :key="t.name" class="ghost"
+        :style="current.name === t.name ? 'background:#42b883;color:#fff;border-color:#42b883' : ''"
+        @click="current = t">{{ t.name }}</button>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px">
+      <div v-for="g in groups" :key="g.id" :style="groupStyle(g.id)"
+        style="border:1px solid #e5e6eb;border-radius:10px;padding:14px;background:#fff">
+        <div class="label">{{ g.id === 'machine' ? '整机层' : (g.id === 'kernel' ? '内核层' : '编译层') }}</div>
+        <div style="font-size:13px;line-height:1.9;margin-top:6px">
+          <template v-for="t in tools.filter(x => x.group === g.id)" :key="t.name">
+            <span :style="current.name === t.name ? 'color:#11844a;font-weight:600' : ''">{{ t.name }}</span><br>
+          </template>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="spread" style="margin-bottom:10px">
+      <span class="badge green">{{ current.layer }}</span>
+      <span class="label">{{ current.name }}</span>
+    </div>
+    <h2 style="margin-top:0">{{ current.note }}</h2>
+    <table>
+      <thead><tr><th>关系</th><th>值</th></tr></thead>
+      <tbody>
+        <tr><td>调用谁</td><td>{{ current.calls }}</td></tr>
+        <tr><td>被谁调用</td><td>{{ current.calledBy }}</td></tr>
+        <tr><td>层级判断</td><td>{{ current.judge }}</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="panel">
+    <h2 style="margin-top:0">判断口诀</h2>
+    <div class="tip">
+      有 dev server、配置文件和插件体系的是整机；输入模块图、输出 chunk 的是内核；把源码变成 AST 再变回去的是编译层。
+      unplugin 是适配层，它把一份插件逻辑翻译到多个宿主。
+    </div>
+  </div>
+</div>
+
+<script>
+const { createApp, ref, computed } = Vue
+
+const groups = [
+  { id: 'machine', label: '整机层' },
+  { id: 'kernel', label: '内核层' },
+  { id: 'compiler', label: '编译层' }
+]
+
+const tools = [
+  { name: 'Vite', group: 'machine', layer: '整机层', calls: 'Rolldown + Oxc（Vite 8）', calledBy: '业务项目、Nuxt、SvelteKit', judge: '有配置、dev server、HMR 与插件体系', note: '整机层：负责开发体验与整体编排' },
+  { name: 'Rsbuild', group: 'machine', layer: '整机层', calls: 'Rspack + SWC Next', calledBy: '业务项目、Vant CLI 文档站', judge: '有 rsbuild.config 与插件 API', note: '整机层：兼容 Webpack 生态的开箱即用构建工具' },
+  { name: 'Webpack', group: 'machine', layer: '整机层', calls: '自身内核 + loader/plugin', calledBy: '大量存量项目', judge: '整机与内核一体，生态最大', note: '整机层：老牌构建工具，很多工具的兼容基准' },
+  { name: 'esbuild', group: 'kernel', layer: '内核层（自带编译能力）', calls: '自身 Go 编译器', calledBy: 'Vite 7 及以前、其他工具', judge: '输入模块，输出 bundle；同时内置 TS/JSX/CSS 转换', note: '内核层：极快，但还不是开箱即用的整机' },
+  { name: 'Rollup', group: 'kernel', layer: '内核层', calls: '自身 JS 实现', calledBy: 'Vite 7 及以前、库构建', judge: '模块图 → chunk，插件 API 是 Rollup 风格', note: '内核层：Tree Shaking 强，插件模型影响了一代工具' },
+  { name: 'Rspack', group: 'kernel', layer: '内核层', calls: 'SWC / Lightning CSS', calledBy: 'Rsbuild', judge: 'Rust bundler，兼容 Webpack 生态', note: '内核层：Rspack 负责打包，Rsbuild 负责封装' },
+  { name: 'Rolldown', group: 'kernel', layer: '内核层', calls: 'Oxc', calledBy: 'Vite 8', judge: 'Rust bundler，兼容 Rollup/Vite 插件 API', note: '内核层：Vite 8 的统一打包内核' },
+  { name: 'Oxc', group: 'compiler', layer: '编译层', calls: 'parser / semantic / transformer / minifier', calledBy: 'Rolldown、Vite 8', judge: '解析源码成 AST，再生成代码', note: '编译层：Vite 8 技术栈的底层编译器' },
+  { name: 'SWC', group: 'compiler', layer: '编译层', calls: 'Rust 编译器', calledBy: 'Rspack / Rsbuild', judge: 'TS/JSX 解析与转换', note: '编译层：Rspack 默认转换器，SWC Next 用扁平 ESTree AST' },
+  { name: 'Babel', group: 'compiler', layer: '编译层', calls: 'Babel AST visitor', calledBy: '各类整机插件', judge: 'JS AST 遍历与改写', note: '编译层：插件生态最灵活的 JS 转译器' },
+  { name: 'PostCSS', group: 'compiler', layer: '编译层（CSS）', calls: 'CSS AST', calledBy: 'Rsbuild / Vite / Webpack', judge: 'CSS 语法树转换', note: '编译层：CSS 插件的标准入口' },
+  { name: 'Lightning CSS', group: 'compiler', layer: '编译层（CSS）', calls: 'Rust CSS parser', calledBy: 'Rspack / Rsbuild', judge: 'CSS 解析、降级与压缩', note: '编译层：高性能 CSS 处理' },
+  { name: 'unplugin', group: 'adapter', layer: '适配层', calls: '翻译到 Vite/Rspack/Rollup/Rsbuild 等宿主', calledBy: '插件作者', judge: '本身不构建，只做插件 API 转换', note: '适配层：一次编写，多宿主运行' }
+]
+
+createApp({
+  setup() {
+    const current = ref(tools[0])
+    function groupStyle(id) {
+      if (id === 'machine' && current.value.group === 'machine') return 'border-color:#42b883;background:#f0faf4'
+      if (id === 'kernel' && current.value.group === 'kernel') return 'border-color:#42b883;background:#f0faf4'
+      if (id === 'compiler' && current.value.group === 'compiler') return 'border-color:#42b883;background:#f0faf4'
+      return ''
+    }
+    return { groups, tools, current, groupStyle }
+  }
+}).mount('#app')
+</script>
+</body>
+</html>

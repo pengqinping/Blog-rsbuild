@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="不绑定任何具体工具。先讲清从源码到产物的完整链路、内核与整机的分层、模块图与 AST 的作用，以及插件体系的设计差异。理解这一卷，后面看任何构建工具都会快很多。">
+<title>构建体系概览 · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="content">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / 构建体系概览</div>
+  <h1>构建体系概览 · 5 篇</h1>
+  <p class="lead">不绑定任何具体工具。先讲清从源码到产物的完整链路、内核与整机的分层、模块图与 AST 的作用，以及插件体系的设计差异。理解这一卷，后面看任何构建工具都会快很多。</p>
+  <div class="cards"><a class="card" href="../foundation/01-what-is-build-system.html">
+    <div class="card-top"><span class="num">01</span></div>
+    <h3>01 · 构建系统到底是什么：从源码到产物</h3>
+    <p>用一条统一链路讲清构建系统做了什么：解析、转换、模块图、打包、优化与产物输出，以及 dev 与 build 为什么走两条路。</p>
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="../foundation/02-kernels-and-machines.html">
+    <div class="card-top"><span class="num">02</span></div>
+    <h3>02 · 内核与整机：bundler、build tool、compiler 的分层</h3>
+    <p>把 esbuild、Rollup、Rspack、Rolldown、Oxc、Vite、Rsbuild、Webpack 放到同一张分层图里，讲清谁调用谁。</p>
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="../foundation/03-module-graph.html">
+    <div class="card-top"><span class="num">03</span></div>
+    <h3>03 · 模块图、依赖解析、Tree Shaking 与分包</h3>
+    <p>从入口开始讲清模块图怎么建立、依赖怎么解析、Tree Shaking 怎么判定可删除代码、chunk 怎么切分。</p>
+    <span class="card-link">开始阅读 →</span>
+  </a>
+<a class="card" href="../foundation/04-ast-and-compilation.html">
+    <div class="card-top"><span class="num">04</span></div>
+    <h3>04 · AST 与编译层：parser、transformer、minifier</h3>
+    <p>讲清 AST 在构建体系中的位置：谁解析、谁遍历、谁生成代码，以及为什么整机层通常不直接碰语法树。</p>
+    <span class="card-link">开始阅读 →</span>
+  </a>
+<a class="card" href="../foundation/05-plugin-systems.html">
+    <div class="card-top"><span class="num">05</span></div>
+    <h3>05 · 插件体系：配置钩子、编译钩子与跨工具适配</h3>
+    <p>讲清插件的两种形态：整机层的配置钩子和内核层的编译钩子，以及 unplugin 如何用适配层抹平差异。</p>
+    <span class="card-link">开始阅读 →</span>
+  </a></div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

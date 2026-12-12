@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Demo · 构建链路播放器</title>
+<link rel="stylesheet" href="assets/demo.css">
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+</head>
+<body>
+<div id="app" class="demo-wrap" v-cloak>
+  <div class="demo-head">
+    <span class="demo-tag">体系概览 · Demo 08</span>
+    <h1>构建链路播放器</h1>
+    <p class="demo-desc">同一份源码，dev 和 build 走的路并不一样。切换模式并逐步播放，看分叉发生在哪里。</p>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <button v-for="m in modes" :key="m.id" class="ghost"
+        :style="mode === m.id ? 'background:#42b883;color:#fff;border-color:#42b883' : ''"
+        @click="setMode(m.id)">{{ m.label }}</button>
+      <span class="label">第 {{ step + 1 }} / {{ steps.length }} 步</span>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="row" style="gap:6px">
+      <template v-for="(s, i) in steps" :key="s.name">
+        <span class="flow-step" :style="stepStyle(i)">{{ s.name }}</span>
+        <span v-if="i < steps.length - 1" class="flow-arrow">→</span>
+      </template>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="spread" style="margin-bottom:10px">
+      <span class="badge green">{{ current.name }}</span>
+      <span class="label">所在层：{{ current.layer }}</span>
+    </div>
+    <h2 style="margin-top:0">{{ current.detail }}</h2>
+    <pre class="value-box" style="white-space:pre-wrap;margin:0">{{ current.log }}</pre>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <button @click="prev" :disabled="step === 0">上一步</button>
+      <button @click="next" :disabled="step >= steps.length - 1">下一步</button>
+      <button class="ghost" @click="togglePlay">{{ playing ? '暂停' : '自动播放' }}</button>
+      <button class="ghost" @click="reset">重置</button>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2 style="margin-top:0">为什么要分叉</h2>
+    <div class="tip">
+      dev 追求启动快、HMR 快，可以按需转换并让浏览器直接加载模块；build 追求体积小、缓存友好、加载快，
+      必须完整走依赖解析、Tree Shaking、分包、压缩和哈希。Vite 8 换用 Rolldown，就是把两条链路统一到同一套 Rust 工具链。
+    </div>
+  </div>
+</div>
+
+<script>
+const { createApp, ref, computed } = Vue
+
+const modes = [
+  { id: 'dev', label: '开发模式 dev' },
+  { id: 'build', label: '生产构建 build' }
+]
+
+const stepMap = {
+  dev: [
+    { name: '读取入口', layer: '整机层', detail: '从 index.html 或 entry 找到第一批要加载的模块。', log: 'dev server 启动\n监听源码目录变化' },
+    { name: '按需转换', layer: '编译层', detail: '只在浏览器请求到某个文件时才做 TS / JSX / Sass 转换。', log: 'GET /src/main.ts\n  → 转换类型注解\n  → 返回浏览器可执行的 JS' },
+    { name: '建立依赖', layer: '内核层', detail: '浏览器解析 import 后继续请求依赖，dev server 边服务边记录关系。', log: 'import Button from "@/components"\n  → resolver 解析别名\n  → GET /src/components/Button.tsx' },
+    { name: '热更新', layer: '整机层', detail: '文件变化后只更新受影响的模块边界，不刷新整页。', log: '文件已修改: Button.tsx\n  → 重新转换该模块\n  → WebSocket 推送 HMR 消息\n  → 浏览器局部替换' },
+    { name: '提供服务', layer: '整机层', detail: '开发期模块主要留在内存里，不产出可部署的 dist 文件。', log: 'dev server ready\n没有生成 bundle 文件' }
+  ],
+  build: [
+    { name: '读取入口', layer: '整机层', detail: '读取所有 entry 与 HTML 模板，确定构建范围。', log: 'entry: src/main.ts\nhtml: index.html' },
+    { name: '解析依赖', layer: '内核层', detail: '处理别名、包名、扩展名与条件导出，找到真实文件。', log: '"@/components" → /src/components/index.ts\n"react" → node_modules/react' },
+    { name: '构建模块图', layer: '内核层', detail: '把入口与递归依赖组织成有向图，这是后续优化的基础。', log: 'module graph:\nindex.ts → Button.tsx → react\nindex.ts → style.scss' },
+    { name: 'Tree Shaking', layer: '内核层', detail: '基于 ESM 静态结构删除未被使用且无副作用的代码。', log: 'math.js: mul() 未被引用\n  → 无副作用，移除\nstyle.scss: 有副作用，保留' },
+    { name: '打包分包', layer: '内核层', detail: '把模块组合成 chunk，动态 import 产生异步 chunk，共享模块被提取。', log: 'index.js      (入口 chunk)\nshared.js     (共享 chunk)\npage-async.js (动态导入)' },
+    { name: '压缩与哈希', layer: '编译层 / 内核层', detail: '压缩 JS/CSS、生成 content hash，保证缓存可长期有效。', log: 'index.js → index-a1b2c3.js\nminify + sourcemap' },
+    { name: '输出产物', layer: '整机层', detail: '写出 dist 目录，HTML 自动注入带 hash 的资源引用。', log: 'dist/index.html\ndist/assets/index-a1b2c3.js\ndist/assets/index-789abc.css' }
+  ]
+}
+
+createApp({
+  setup() {
+    const mode = ref('dev')
+    const step = ref(0)
+    const playing = ref(false)
+    let timer = null
+
+    const steps = computed(() => stepMap[mode.value])
+    const current = computed(() => steps.value[step.value])
+
+    function stepStyle(i) {
+      const base = 'padding:6px 10px;border-radius:6px;border:1px solid #e5e6eb;'
+      if (i === step.value) return base + 'background:#e3f7ed;color:#11844a;border-color:#b7e6cd;'
+      if (i < step.value) return base + 'background:#f0f1f3;color:#646a73;'
+      return base + 'background:#fff;color:#8a9199;'
+    }
+
+    function stop() {
+      if (timer) { clearInterval(timer); timer = null }
+      playing.value = false
+    }
+
+    function setMode(id) {
+      stop()
+      mode.value = id
+      step.value = 0
+    }
+    function prev() { stop(); if (step.value > 0) step.value-- }
+    function next() {
+      if (step.value < steps.value.length - 1) step.value++
+      else stop()
+    }
+    function reset() { stop(); step.value = 0 }
+    function togglePlay() {
+      if (playing.value) { stop(); return }
+      if (step.value >= steps.value.length - 1) step.value = 0
+      playing.value = true
+      timer = setInterval(next, 1100)
+    }
+
+    return { modes, mode, step, steps, current, playing, stepStyle, setMode, prev, next, reset, togglePlay }
+  }
+}).mount('#app')
+</script>
+</body>
+</html>

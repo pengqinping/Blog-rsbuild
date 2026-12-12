@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="Vant CLI 是把 Rsbuild 当构建内核嵌进 CLI 的典型案例。它没有使用 rsbuild CLI，而是用 JavaScript API 组装配置，再用 tools.bundlerChain 注册 Markdown loader、用 tools.rspack 注入虚拟模块，把「约定式目录」变成可运行的文档站。">
+<title>07 · 实战案例：Vant CLI 如何用 Rsbuild 打造组件库文档站 · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / 07 · 实战案例：Vant CLI 如何用 Rsbuild 打造组件库文档站</div>
+  <div class="article-head">
+    <span class="badge dark">源码</span>
+    <h1>07 · 实战案例：Vant CLI 如何用 Rsbuild 打造组件库文档站</h1>
+    <p class="digest">Vant CLI 是把 Rsbuild 当构建内核嵌进 CLI 的典型案例。它没有使用 rsbuild CLI，而是用 JavaScript API 组装配置，再用 tools.bundlerChain 注册 Markdown loader、用 tools.rspack 注入虚拟模块，把「约定式目录」变成可运行的文档站。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#先纠正一个常见误解">先纠正一个常见误解</a><a href="#入口-compilesite-做了什么">入口：compileSite 做了什么</a><a href="#定制点一-编程式-creatersbuild-而不是配置文件">定制点一：编程式 createRsbuild，而不是配置文件</a><a href="#定制点二-插件组合-只把需要的编译能力打开">定制点二：插件组合——只把需要的编译能力打开</a><a href="#定制点三-多入口-动态-html-模板">定制点三：多入口 + 动态 HTML 模板</a><a href="#定制点四-用-tools-bundlerchain-注册-markdown-loader">定制点四：用 tools.bundlerChain 注册 Markdown loader</a><a href="#定制点五-虚拟模块-不落临时文件的代码生成">定制点五：虚拟模块——不落临时文件的代码生成</a><a href="#site-desktop-shared">site-desktop-shared</a><a href="#site-mobile-shared">site-mobile-shared</a><a href="#package-style-csslang">package-style.\&lt;cssLang\&gt;</a><a href="#为什么用虚拟模块">为什么用虚拟模块</a><a href="#定制点六-用户配置合并-保留扩展口">定制点六：用户配置合并——保留扩展口</a><a href="#定制点七-产物与部署细节">定制点七：产物与部署细节</a><a href="#一句话总结这套模式">一句话总结这套模式</a><a href="#两个容易踩的点">两个容易踩的点</a></aside>
+    <article class="markdown"><h1 id="07-实战案例-vant-cli-如何用-rsbuild-打造组件库文档站">07 · 实战案例：Vant CLI 如何用 Rsbuild 打造组件库文档站</h1>
+<h2 id="先纠正一个常见误解">先纠正一个常见误解</h2>
+<p>Vant CLI 的 README 写着「基于 Rsbuild 实现」，但源码里其实有<strong>两条构建链</strong>：</p>
+<div class="table-wrap"><table><thead><tr><th>构建对象</th><th>使用的工具</th><th>关键文件</th></tr></thead><tbody><tr><td>组件库代码（<code class="inline">es/</code>、<code class="inline">lib/</code>、<code class="inline">umd/</code>）</td><td><strong>Vite</strong></td><td><code class="inline">src/compiler/compile-bundles.ts</code></td></tr><tr><td>文档站（<code class="inline">site-dist/</code>）</td><td><strong>Rsbuild</strong></td><td><code class="inline">src/compiler/compile-site.ts</code></td></tr></tbody></table></div>
+<p>这不是偷懒，而是分工：库代码需要 es/cjs/umd 多格式、external 与 minify 组合，Vite 的 library mode 很直接；文档站需要 Vue SFC、Markdown 即页面、双端入口、动态路由与 HTML 模板参数，这恰好是 Rsbuild 的强项。</p>
+<p><code class="inline">@vant/cli</code> 的 <code class="inline">package.json</code> 同时依赖 <code class="inline">@rsbuild/core ^2.3.8</code> 与 <code class="inline">vite ^5.4.20</code>，以及 <code class="inline">@rsbuild/plugin-vue</code>、<code class="inline">plugin-vue-jsx</code>、<code class="inline">plugin-babel</code>、<code class="inline">plugin-sass</code>、<code class="inline">plugin-less</code> 和 <code class="inline">rspack-plugin-virtual-module</code>。依赖列表本身就是这条双链架构的证据。</p>
+<h2 id="入口-compilesite-做了什么">入口：compileSite 做了什么</h2>
+<p><code class="inline">vant-cli dev</code> 与 <code class="inline">vant-cli build-site</code> 最终都调到同一个函数：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">// src/commands/dev.ts
+export async function dev() {
+  setNodeEnv('development');
+  await compileSite();
+}
+
+// src/commands/build-site.ts
+export async function buildSite() {
+  setNodeEnv('production');
+  await fse.emptyDir(SITE_DIST_DIR);
+  await compileSite(true);
+}</code></pre></div>
+<p><code class="inline">compileSite</code> 的结构非常清晰：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export async function compileSite(isProd = false) {
+  setBuildTarget('site');
+
+  const { createRsbuild } = await import('@rsbuild/core');
+  const { pluginVue } = await import('@rsbuild/plugin-vue');
+  const { pluginVueJsx } = await import('@rsbuild/plugin-vue-jsx');
+  const { pluginBabel } = await import('@rsbuild/plugin-babel');
+  const { pluginSass } = await import('@rsbuild/plugin-sass');
+  const { pluginLess } = await import('@rsbuild/plugin-less');
+
+  await genSiteEntry();
+
+  const vantConfig = getVantConfig();
+  const assetPrefix = vantConfig.build?.site?.publicPath || '/';
+
+  const rsbuildConfig: RsbuildConfig = {
+    plugins: [
+      pluginBabel({
+        include: /\.(jsx|tsx)$/,
+        exclude: /[\\/]node_modules[\\/]/,
+      }),
+      pluginVue(),
+      pluginVueJsx(),
+      pluginSass(),
+      pluginLess(),
+    ],
+    source: {
+      entry: {
+        index: join(SITE_SRC_DIR, 'desktop/main.js'),
+        mobile: join(SITE_SRC_DIR, 'mobile/main.js'),
+      },
+    },
+    dev: { assetPrefix },
+    output: {
+      assetPrefix,
+      sourceMap: { js: false, css: false },
+      distPath: { root: vantConfig.build?.site?.outputDir || SITE_DIST_DIR },
+      cleanDistPath: true,
+    },
+    html: {
+      template: ({ entryName }) =&gt; join(SITE_SRC_DIR, `${entryName}.html`),
+      templateParameters: getTemplateParams(),
+    },
+    tools: {
+      bundlerChain(chain) {
+        chain.module.rule('md').test(/\.md$/).use('md').loader(MD_LOADER);
+      },
+      rspack: {
+        plugins: [
+          new RspackVirtualModulePlugin({
+            'site-mobile-shared': genSiteMobileShared(),
+            'site-desktop-shared': genSiteDesktopShared(),
+            [`package-style.${CSS_LANG}`]: genPackageStyle() || '',
+          }),
+        ],
+      },
+    },
+  };
+
+  const userRsbuildConfig = await loadConfig({ cwd: process.cwd() });
+  const rsbuild = await createRsbuild({
+    cwd: SITE_SRC_DIR,
+    rsbuildConfig: mergeRsbuildConfig(rsbuildConfig, userRsbuildConfig.content),
+  });
+
+  if (isProd) {
+    await rsbuild.build();
+    genSiteLlmsTxt(rsbuild.context.distPath);
+  } else {
+    await rsbuild.startDevServer();
+  }
+}</code></pre></div>
+<p>这段代码就是整篇案例的主干。下面逐块拆解它用到的 Rsbuild 能力。</p>
+<h2 id="定制点一-编程式-creatersbuild-而不是配置文件">定制点一：编程式 createRsbuild，而不是配置文件</h2>
+<p>Vant CLI 没有让用户去写 <code class="inline">rsbuild.config.ts</code> 再执行 <code class="inline">rsbuild dev</code>，而是：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const rsbuild = await createRsbuild({
+  cwd: SITE_SRC_DIR,
+  rsbuildConfig: mergeRsbuildConfig(builtinConfig, userConfig.content),
+});</code></pre></div>
+<p>这带来三个好处：</p>
+<ol>
+<li><strong>内置配置由代码生成</strong>，可以读取 <code class="inline">vant.config.mjs</code>、<code class="inline">package.json</code>、组件目录等运行时信息；</li>
+<li><strong>CLI 完全控制生命周期</strong>，<code class="inline">dev</code> 走 <code class="inline">startDevServer()</code>，<code class="inline">build-site</code> 走 <code class="inline">build()</code>，构建完还能接着生成 <code class="inline">llms.txt</code>；</li>
+<li><strong>仍然给用户留扩展口</strong>，<code class="inline">rsbuild.config.mjs</code> 通过 <code class="inline">loadConfig()</code> 读进来，与内置配置合并。</li>
+</ol>
+<p>注意 <code class="inline">cwd</code> 指向的是 <code class="inline">SITE_SRC_DIR</code>——也就是 <code class="inline">@vant/cli</code> 包自带的 <code class="inline">site/</code> 目录，而不是用户项目根目录。这样桌面端/移动端入口、HTML 模板、路由代码都能随 CLI 一起发布，用户只管写组件和文档。</p>
+<p>插件全部用<strong>动态 import</strong>：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const { createRsbuild } = await import('@rsbuild/core');
+const { pluginVue } = await import('@rsbuild/plugin-vue');</code></pre></div>
+<p>这让 CLI 在跑 <code class="inline">lint</code>、<code class="inline">release</code> 等与构建无关的命令时，不必把整套构建依赖加载进内存。</p>
+<h2 id="定制点二-插件组合-只把需要的编译能力打开">定制点二：插件组合——只把需要的编译能力打开</h2>
+<p>内置插件列表很克制：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">plugins: [
+  pluginBabel({
+    include: /\.(jsx|tsx)$/,
+    exclude: /[\\/]node_modules[\\/]/,
+  }),
+  pluginVue(),
+  pluginVueJsx(),
+  pluginSass(),
+  pluginLess(),
+]</code></pre></div>
+<p>几个细节：</p>
+<ul>
+<li><code class="inline">pluginVue</code> 负责 <code class="inline">.vue</code> SFC；</li>
+<li><code class="inline">pluginVueJsx</code> 负责 Vue 的 JSX/TSX 语法；</li>
+<li><code class="inline">pluginBabel</code> 的 <code class="inline">include</code> 只圈定 <code class="inline">.jsx/.tsx</code>，因为 JSX 需要 Babel 的 Vue JSX 插件处理，普通 <code class="inline">.ts</code> 交给 Rsbuild 内置的 SWC 更快；</li>
+<li>Sass 与 Less 都注册，因为 <code class="inline">build.css.preprocessor</code> 允许用户在 <code class="inline">less</code> / <code class="inline">sass</code> 之间切换；</li>
+<li><code class="inline">exclude node_modules</code> 避免转译第三方代码，这是构建速度的常见优化。</li>
+</ul>
+<p>这就是「组件库 CLI 场景下的开箱即用」：用户不用知道要装哪些 loader、插件怎么排序，CLI 已经按目录约定配好了。</p>
+<h2 id="定制点三-多入口-动态-html-模板">定制点三：多入口 + 动态 HTML 模板</h2>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">source: {
+  entry: {
+    index: join(SITE_SRC_DIR, 'desktop/main.js'),
+    mobile: join(SITE_SRC_DIR, 'mobile/main.js'),
+  },
+},
+html: {
+  template: ({ entryName }) =&gt; join(SITE_SRC_DIR, `${entryName}.html`),
+  templateParameters: getTemplateParams(),
+},</code></pre></div>
+<p><code class="inline">index</code> 与 <code class="inline">mobile</code> 两个入口分别对应桌面文档站和手机模拟器。<code class="inline">html.template</code> 写成函数，按 <code class="inline">entryName</code> 选择 <code class="inline">index.html</code> 或 <code class="inline">mobile.html</code>。</p>
+<p><code class="inline">templateParameters</code> 则把 <code class="inline">vant.config.mjs</code> 里的站点信息注入 EJS 模板：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export function getTemplateParams() {
+  const vantConfig = getVantConfig();
+  const siteConfig = vantConfig.site.locales
+    ? vantConfig.site.locales[vantConfig.site.defaultLang || 'en-US']
+    : vantConfig.site;
+
+  return {
+    ...siteConfig,
+    title: siteConfig.description
+      ? `${siteConfig.title} - ${siteConfig.description}`
+      : siteConfig.title,
+    description: siteConfig.description,
+    headHtml: vantConfig.site?.headHtml,
+    baiduAnalytics: vantConfig.site?.baiduAnalytics,
+    enableVConsole: isDev() &amp;&amp; vantConfig.site?.enableVConsole,
+    meta: getHTMLMeta(vantConfig),
+  };
+}</code></pre></div>
+<p>于是用户在 <code class="inline">vant.config.mjs</code> 里改 <code class="inline">site.title</code>、<code class="inline">site.logo</code>、<code class="inline">site.nav</code>、<code class="inline">htmlMeta</code>、<code class="inline">headHtml</code>，最终会变成 HTML 里的 <code class="inline">&lt;title&gt;</code>、<code class="inline">&lt;meta&gt;</code> 和统计脚本。<strong>配置即站点</strong>，不需要用户碰 HTML 模板。</p>
+<h2 id="定制点四-用-tools-bundlerchain-注册-markdown-loader">定制点四：用 tools.bundlerChain 注册 Markdown loader</h2>
+<p>Vant 的组件文档直接写在 <code class="inline">src/button/README.md</code>，但它要作为 Vue 路由组件被加载。Vant CLI 通过 chain API 加了一条规则：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">tools: {
+  bundlerChain(chain) {
+    chain.module.rule('md').test(/\.md$/).use('md').loader(MD_LOADER);
+  },
+}</code></pre></div>
+<p><code class="inline">MD_LOADER</code> 指向 CLI 自带的 <code class="inline">cjs/md-loader.cjs</code>。它的核心逻辑是：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">const md = new MarkdownIt({
+  html: true,
+  linkify: true,
+  highlight: markdownHighlight,
+});
+md.use(markdownItAnchor, { level: 2, slugify });
+
+const markdownToJs = (raw) =&gt; {
+  let html = md.render(raw);
+  html = markdownCardWrapper(html); // 用 h2/h3 切出 van-doc-card
+
+  return `
+  import { openBlock, createElementBlock } from 'vue';
+  const html = ${JSON.stringify(html)};
+  export default {
+    setup() { return { html: '' }; },
+    render() {
+      return (openBlock(), createElementBlock('div', {
+        class: 'van-doc-markdown-body',
+        innerHTML: html,
+      }, null, 8, ['innerHTML']));
+    },
+  }`;
+};</code></pre></div>
+<p>也就是说，<code class="inline">.md</code> 被编译成一个<strong>有 render 函数的 Vue 组件</strong>：</p>
+<ul>
+<li><code class="inline">markdown-it</code> 负责渲染 HTML；</li>
+<li><code class="inline">highlight.js</code> 做代码高亮；</li>
+<li><code class="inline">markdown-it-anchor</code> + <code class="inline">transliteration</code> 生成中文友好的锚点 id；</li>
+<li>链接自动加 <code class="inline">target="_blank"</code>；</li>
+<li><code class="inline">markdownCardWrapper</code> 按 h2/h3 把文档切成卡片区块。</li>
+</ul>
+<p>这一步对应我们源码篇讲的 <code class="inline">modifyBundlerChain</code>：Vant CLI 选择的是 <code class="inline">tools.bundlerChain</code>（用户侧配置入口），效果等价于插件里的 <code class="inline">api.modifyBundlerChain</code>，但更适合「CLI 内置配置」这种场景。</p>
+<h2 id="定制点五-虚拟模块-不落临时文件的代码生成">定制点五：虚拟模块——不落临时文件的代码生成</h2>
+<p>这是整个案例里最巧妙的部分。</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">tools: {
+  rspack: {
+    plugins: [
+      new RspackVirtualModulePlugin({
+        'site-mobile-shared': genSiteMobileShared(),
+        'site-desktop-shared': genSiteDesktopShared(),
+        [`package-style.${CSS_LANG}`]: genPackageStyle() || '',
+      }),
+    ],
+  },
+}</code></pre></div>
+<p><code class="inline">RspackVirtualModulePlugin</code> 注册了三个<strong>内存中的模块</strong>，业务代码可以直接 <code class="inline">import</code>，但磁盘上并不存在这些文件。</p>
+<h3 id="site-desktop-shared">site-desktop-shared</h3>
+<p><code class="inline">genSiteDesktopShared()</code> 扫描 <code class="inline">src/<em>/README.md</code> 和 <code class="inline">docs/</em>*/*.md</code>，生成：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">const ActionSheet = () =&gt; import('/path/src/action-sheet/README.md');
+const Home = () =&gt; import('/path/docs/home.md');
+
+export const config = {
+  site: { title: 'Vant', nav: [...] }
+};
+export const documents = { Home, ActionSheet };
+export const packageVersion = '4.x.x';</code></pre></div>
+<p>注意 <code class="inline">config</code> 的生成方式很有意思：它直接读取 <code class="inline">vant.config.mjs</code> 的文本，把 <code class="inline">export default</code> 替换成 <code class="inline">const config =</code>：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">function genVantConfigContent() {
+  const content = readFileSync(VANT_CONFIG_FILE, 'utf-8');
+  return content.replace('export default', 'const config =');
+}</code></pre></div>
+<p>这样用户写的配置对象原封不动变成运行时模块，函数类型的字段会在 <code class="inline">genSiteMobileShared</code> 里通过 <code class="inline">JSON.parse(JSON.stringify(...))</code> 剥掉——因为函数无法序列化，Nav 过滤只需要数据部分。</p>
+<p>桌面端路由直接消费它：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">// site/desktop/router.js
+import { config, documents } from 'site-desktop-shared';
+
+function getRoutes() {
+  const routes = [];
+  Object.keys(documents).forEach((name) =&gt; {
+    const { component, lang } = parseName(name);
+    routes.push({
+      name: lang ? `${lang}/${component}` : component,
+      path: lang ? `/${lang}/${component}` : `/${component}`,
+      component: documents[name],
+      meta: { name: component, lang },
+    });
+  });
+  return routes;
+}</code></pre></div>
+<p>于是：<strong>新增一个 <code class="inline">src/foo/README.md</code> → 虚拟模块多一条 import → 路由自动多一个页面</strong>。约定式路由不需要用户配置。</p>
+<h3 id="site-mobile-shared">site-mobile-shared</h3>
+<p><code class="inline">genSiteMobileShared()</code> 扫描 <code class="inline">src/*/demo/index.vue</code>，生成：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">import 'package-style.less';
+const Button = () =&gt; import('/path/src/button/demo/index.vue');
+export const demos = { Button };
+export const config = { site: { nav: /* 只保留有 demo 的项 */ } };</code></pre></div>
+<p>手机端用 <code class="inline">$route.name</code> 从 <code class="inline">demos</code> 里取组件渲染，同时按 demo 列表过滤导航，避免点击后空白。</p>
+<h3 id="package-style-csslang">package-style.\&lt;cssLang\&gt;</h3>
+<p><code class="inline">genPackageStyle()</code> 读取预先生成的 <code class="inline">style-deps.json</code>，按依赖顺序拼出：</p>
+<div class="code-block"><div class="code-lang">css</div><pre><code class="language-css">@import "src/style/base.less";
+@import "src/button/index.less";
+@import "src/cell/index.less";
+...</code></pre></div>
+<p>它作为虚拟模块被 <code class="inline">site-mobile-shared</code> 引入，保证每个 demo 都能看到完整组件样式，而不需要在每个 demo 文件里手动 import。</p>
+<h3 id="为什么用虚拟模块">为什么用虚拟模块</h3>
+<div class="table-wrap"><table><thead><tr><th>方案</th><th>问题</th></tr></thead><tbody><tr><td>生成临时文件到 <code class="inline">src/</code></td><td>需要清理、可能和用户文件冲突、触发额外 watch</td></tr><tr><td>用 alias 指向生成文件</td><td>仍然要落盘</td></tr><tr><td><strong>虚拟模块</strong></td><td>内容在内存中，按需生成，Rspack 直接解析，无残留</td></tr></tbody></table></div>
+<p>这是「CLI 包装构建工具」时非常值得复用的模式：把构建时才知道的信息，通过虚拟模块注入到稳定的业务代码里。</p>
+<h2 id="定制点六-用户配置合并-保留扩展口">定制点六：用户配置合并——保留扩展口</h2>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const userRsbuildConfig = await loadConfig({ cwd: process.cwd() });
+const rsbuild = await createRsbuild({
+  cwd: SITE_SRC_DIR,
+  rsbuildConfig: mergeRsbuildConfig(rsbuildConfig, userRsbuildConfig.content),
+});</code></pre></div>
+<p><code class="inline">loadConfig()</code> 从<strong>用户项目根目录</strong>读 <code class="inline">rsbuild.config.mjs</code>（注意与 <code class="inline">cwd: SITE_SRC_DIR</code> 不同），<code class="inline">mergeRsbuildConfig</code> 做深合并。因此用户可以：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">// rsbuild.config.mjs
+export default {
+  plugins: [myPlugin()],
+  dev: { port: 3001 },
+  html: { title: 'Custom' },
+  tools: { rspack(config) { /* ... */ } },
+};</code></pre></div>
+<p>在保持 Vant CLI 默认能力的同时继续定制。这与 Vite 侧的 <code class="inline">mergeCustomViteConfig</code> 是同一思路：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export async function mergeCustomViteConfig(config, mode) {
+  const configureVite = vantConfig.build?.configureVite;
+  const userConfig = await loadConfigFromFile({ mode, command }, undefined, process.cwd());
+  if (configureVite) config = configureVite(config) ?? config;
+  if (userConfig) return mergeConfig(config, userConfig.config);
+  return config;
+}</code></pre></div>
+<p>两条链都遵循「内置配置 + 用户配置深合并」，只是工具不同。</p>
+<h2 id="定制点七-产物与部署细节">定制点七：产物与部署细节</h2>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">output: {
+  assetPrefix,
+  sourceMap: { js: false, css: false },
+  distPath: { root: vantConfig.build?.site?.outputDir || SITE_DIST_DIR },
+  cleanDistPath: true,
+}</code></pre></div>
+<ul>
+<li><code class="inline">assetPrefix</code> 来自 <code class="inline">build.site.publicPath</code>，部署到 <code class="inline">https://user.github.io/vant/</code> 这类子路径时设为 <code class="inline">/vant/</code>，与 GitHub Pages 场景一致；</li>
+<li>文档站关闭 Source Map，换取更快构建和更小产物；</li>
+<li>输出目录可由 <code class="inline">build.site.outputDir</code> 覆盖；</li>
+<li><code class="inline">cleanDistPath: true</code> 保证每次构建不残留旧文件；</li>
+<li>build 完成后调用 <code class="inline">genSiteLlmsTxt(rsbuild.context.distPath)</code>，利用 <code class="inline">context.distPath</code> 拿到真实输出路径生成 <code class="inline">llms.txt</code>。</li>
+</ul>
+<p>这里用到了我们源码篇讲过的 <strong>context</strong>：<code class="inline">createRsbuild</code> 返回的实例上挂着只读的 <code class="inline">context</code>，插件和 CLI 都能拿到 <code class="inline">distPath</code>、<code class="inline">rootPath</code>、<code class="inline">version</code> 等信息。</p>
+<h2 id="一句话总结这套模式">一句话总结这套模式</h2>
+<p>Vant CLI 对 Rsbuild 的使用可以提炼成六步：</p>
+<div class="code-block"><pre><code>1. 用 createRsbuild 编程式创建实例，而不是调用 CLI
+2. 按场景组合官方插件，用 include/exclude 控制编译范围
+3. 用多入口 + 函数式 html.template 支撑双端站点
+4. 用 tools.bundlerChain 注册自定义 loader，让 Markdown 成为 Vue 组件
+5. 用 tools.rspack + 虚拟模块注入运行时代码，实现约定式路由与样式
+6. 用 loadConfig + mergeRsbuildConfig 给用户留扩展口</code></pre></div>
+<p>如果你正在做一个组件库 CLI、文档生成工具或内部脚手架，这六步几乎可以直接照搬。</p>
+<h2 id="两个容易踩的点">两个容易踩的点</h2>
+<ol>
+<li><strong>虚拟模块是 Rspack 插件，不是 Rsbuild 插件</strong>，所以放在 <code class="inline">tools.rspack.plugins</code> 而不是 <code class="inline">plugins</code>。如果放在 Rsbuild 插件里，就得自己用 <code class="inline">api.modifyRspackConfig</code> 注入。</li>
+<li><strong><code class="inline">modifyRspackConfig</code> 早于 <code class="inline">tools.rspack</code></strong>。Vant CLI 选择 <code class="inline">tools.rspack</code> 注入虚拟模块插件，意味着它会覆盖同名字段——写自己的插件时要记住这个时机差异。</li>
+</ol>
+<p>另外，<code class="inline">@vant/cli</code> 的 <code class="inline">engines</code> 声明是 <code class="inline">node &gt;=16</code>，但它依赖的 <code class="inline">@rsbuild/core 2.x</code> 要求 <code class="inline">^20.19.0 || &gt;= 22.12.0</code>，实际使用时以 Rsbuild 的要求为准。</p><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · Vant CLI 实验台：虚拟模块与配置合并</h2><a class="demo-open" href="../demos/06-vant-cli-lab.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/06-vant-cli-lab.html" title="Vant CLI 实验台：虚拟模块与配置合并" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <a class="prev" href="../deep-dive/06-builtin-plugins.html">← 06 · 内置插件与资源处理：Rsbuild 的能力从哪来</a>
+    <a class="next" href="../deep-dive/08-ast-layers.html">08 · Rsbuild 与 AST：语法树到底发生在哪一层 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

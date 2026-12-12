@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="Vite 插件、Rsbuild 插件、Webpack loader 看起来都不一样，但本质只有两类：改配置的，和改模块/语法的。理解这一点，再写插件就不会选错入口。">
+<title>05 · 插件体系：配置钩子、编译钩子与跨工具适配 · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../foundation/index.html">构建体系概览</a> / 05 · 插件体系：配置钩子、编译钩子与跨工具适配</div>
+  <div class="article-head">
+    
+    <h1>05 · 插件体系：配置钩子、编译钩子与跨工具适配</h1>
+    <p class="digest">Vite 插件、Rsbuild 插件、Webpack loader 看起来都不一样，但本质只有两类：改配置的，和改模块/语法的。理解这一点，再写插件就不会选错入口。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#插件不是一种东西">插件不是一种东西</a><a href="#整机插件-主要改配置">整机插件：主要改配置</a><a href="#内核插件-进入模块生命周期">内核插件：进入模块生命周期</a><a href="#编译插件-真正的-ast-visitor">编译插件：真正的 AST visitor</a><a href="#hook-设计的根本差异">Hook 设计的根本差异</a><a href="#unplugin-跨工具适配层">unplugin：跨工具适配层</a><a href="#怎么选入口">怎么选入口</a><a href="#小结">小结</a></aside>
+    <article class="markdown"><h1 id="05-插件体系-配置钩子-编译钩子与跨工具适配">05 · 插件体系：配置钩子、编译钩子与跨工具适配</h1>
+<h2 id="插件不是一种东西">插件不是一种东西</h2>
+<p>前端生态里「插件」至少指三种东西：</p>
+<ol>
+<li><strong>整机插件</strong>：<code class="inline">vite.config.ts</code> 里的 plugins、<code class="inline">rsbuild.config.ts</code> 里的 plugins</li>
+<li><strong>内核插件</strong>：Rollup plugin、Rspack plugin、Webpack plugin</li>
+<li><strong>编译插件</strong>：Babel plugin、PostCSS plugin</li>
+</ol>
+<p>它们的共同点只是「可扩展」，但拿到的事物完全不同：</p>
+<div class="table-wrap"><table><thead><tr><th>类型</th><th>操作对象</th><th>例子</th></tr></thead><tbody><tr><td>整机插件</td><td>配置对象、dev server、HTML</td><td>Vite plugin、Rsbuild plugin</td></tr><tr><td>内核插件</td><td>模块图、chunk、产物</td><td>Rollup plugin、Rspack plugin</td></tr><tr><td>编译插件</td><td>AST</td><td>Babel plugin、PostCSS plugin</td></tr></tbody></table></div>
+<p>选错层级，就会出现「明明写了插件却改不动产物」的情况。</p>
+<h2 id="整机插件-主要改配置">整机插件：主要改配置</h2>
+<p>Rsbuild 的插件形态：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export const myPlugin = {
+  name: 'my-plugin',
+  setup(api) {
+    api.modifyBundlerChain((chain) =&gt; {
+      chain.module.rule('md').test(/\.md$/).use('md').loader(MD_LOADER)
+    })
+    api.modifyHTMLTags(({ headTags }) =&gt; {
+      headTags.push({ tag: 'meta', attrs: { name: 'x', content: '1' } })
+    })
+  },
+}</code></pre></div>
+<p>它拿到的是 <code class="inline">api</code>，核心动作是：</p>
+<ul>
+<li>改 Rsbuild 配置</li>
+<li>改 Rspack chain</li>
+<li>注册 HTML / dev server 行为</li>
+<li>控制生命周期</li>
+</ul>
+<p>注意：这里没有 AST。<code class="inline">modifyBundlerChain</code> 是在 chain 对象上加规则，<code class="inline">modifyHTMLTags</code> 是改标签数组。</p>
+<p>Vite 插件也有类似的一面：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export function myPlugin() {
+  return {
+    name: 'my-plugin',
+    config() {
+      return { define: { __VERSION__: '1.0' } }
+    },
+    configResolved(config) {
+      // 读取最终配置
+    },
+  }
+}</code></pre></div>
+<h2 id="内核插件-进入模块生命周期">内核插件：进入模块生命周期</h2>
+<p>Rollup / Vite 风格的核心 hooks：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">{
+  name: 'my-plugin',
+  resolveId(id) { /* 解析模块 id */ },
+  load(id) { /* 提供模块源码 */ },
+  transform(code, id) { /* 改单个模块 */ },
+  generateBundle() { /* 产物写出前 */ },
+}</code></pre></div>
+<p>这些 hook 已经进入构建过程：</p>
+<ul>
+<li><code class="inline">resolveId</code> / <code class="inline">load</code>：决定模块图里有什么</li>
+<li><code class="inline">transform</code>：改的是模块源码字符串或返回 AST 友好结构</li>
+<li><code class="inline">generateBundle</code>：操作最终产物</li>
+</ul>
+<p>Webpack / Rspack 则是另一套：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">class MyPlugin {
+  apply(compiler) {
+    compiler.hooks.compilation.tap('MyPlugin', (compilation) =&gt; {
+      // 操作 compilation、module graph、assets
+    })
+  }
+}</code></pre></div>
+<p>风格不同，但层级相同：<strong>都在内核层。</strong></p>
+<h2 id="编译插件-真正的-ast-visitor">编译插件：真正的 AST visitor</h2>
+<p>Babel 插件：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">export default function plugin() {
+  return {
+    visitor: {
+      CallExpression(path) {
+        // path.node 就是 AST 节点
+      },
+    },
+  }
+}</code></pre></div>
+<p>PostCSS 插件：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">const plugin = (root) =&gt; {
+  root.walkDecls('width', (decl) =&gt; {
+    // decl 是 CSS AST 节点
+  })
+}</code></pre></div>
+<p>这一层才需要关心节点类型、作用域、遍历顺序。</p>
+<h2 id="hook-设计的根本差异">Hook 设计的根本差异</h2>
+<div class="table-wrap"><table><thead><tr><th>维度</th><th>Rollup / Vite 风格</th><th>Webpack / Rspack 风格</th></tr></thead><tbody><tr><td>组织方式</td><td>插件对象 + hook 方法</td><td>插件类 + <code class="inline">apply(compiler)</code></td></tr><tr><td>配置时机</td><td><code class="inline">config</code> / <code class="inline">configResolved</code></td><td>初始化阶段读配置</td></tr><tr><td>模块处理</td><td><code class="inline">resolveId</code> / <code class="inline">load</code> / <code class="inline">transform</code></td><td>loader + compilation hooks</td></tr><tr><td>产物处理</td><td><code class="inline">generateBundle</code> / <code class="inline">writeBundle</code></td><td><code class="inline">processAssets</code></td></tr><tr><td>心智模型</td><td>流水线上的函数</td><td>事件系统上的订阅者</td></tr></tbody></table></div>
+<p>Rsbuild 做的是在 Webpack/Rspack 风格之上再包一层整机 API：</p>
+<div class="code-block"><pre><code>Rsbuild plugin (整机层)
+  → modifyBundlerChain / modifyRspackConfig
+  → Rspack plugin / loader (内核层)</code></pre></div>
+<p>所以写 Rsbuild 插件时，大多数时候是在<strong>生成正确的 Rspack 配置</strong>，而不是自己实现打包逻辑。</p>
+<h2 id="unplugin-跨工具适配层">unplugin：跨工具适配层</h2>
+<p><code class="inline">unplugin</code> 的思路是：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">import { createUnplugin } from 'unplugin'
+
+export const myPlugin = createUnplugin(() =&gt; ({
+  name: 'my-plugin',
+  transform(code, id) {
+    // 一份逻辑
+  },
+}))
+
+// 不同宿主取不同形态
+myPlugin.vite
+myPlugin.webpack
+myPlugin.rspack
+myPlugin.rollup
+myPlugin.rsbuild</code></pre></div>
+<p>它把 Rollup 风格的 hook 翻译成各宿主的插件形态。新增 Rsbuild 适配时，本质是把 hook 接到 Rsbuild 的 <code class="inline">modifyRspackConfig</code> 上。</p>
+<p>这说明两件事：</p>
+<ol>
+<li>各工具插件模型虽然不同，但核心能力可以抽象出公共子集</li>
+<li>适配层存在的意义，是让你不要重复写五份插件</li>
+</ol>
+<h2 id="怎么选入口">怎么选入口</h2>
+<p>按需求判断：</p>
+<div class="table-wrap"><table><thead><tr><th>需求</th><th>正确层级</th><th>入口</th></tr></thead><tbody><tr><td>改端口、别名、HTML 标题</td><td>整机层</td><td><code class="inline">vite.config</code> / <code class="inline">rsbuild.config</code></td></tr><tr><td>给 <code class="inline">.md</code> 文件加 loader</td><td>整机 → 内核</td><td><code class="inline">modifyBundlerChain</code> / Vite <code class="inline">transform</code></td></tr><tr><td>改 JS 语法结构</td><td>编译层</td><td>Babel plugin / SWC Wasm plugin</td></tr><tr><td>改 CSS 声明</td><td>编译层</td><td>PostCSS plugin</td></tr><tr><td>改最终产物文件</td><td>内核层</td><td><code class="inline">generateBundle</code> / <code class="inline">processAssets</code></td></tr><tr><td>多个构建工具都要用</td><td>适配层</td><td>unplugin</td></tr></tbody></table></div>
+<h2 id="小结">小结</h2>
+<ul>
+<li>「插件」分三层：整机插件、内核插件、编译插件</li>
+<li>整机层主要改配置对象，内核层进入模块图与产物，编译层操作 AST</li>
+<li>Rsbuild 插件的大部分工作，是生成正确的 Rspack 配置</li>
+<li>unplugin 这类适配层，是把同一份 hook 翻译到不同宿主</li>
+</ul>
+<p>深挖卷会分别看 Rollup 的插件容器、Vite 的插件流水线、Rspack 的 hook 桥接，以及 unplugin 如何做多宿主适配。</p><div class="article-nav">
+    <a class="prev" href="../foundation/04-ast-and-compilation.html">← 04 · AST 与编译层：parser、transformer、minifier</a>
+    <a class="next" href="../comparison/index.html">进入代表工具横评 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

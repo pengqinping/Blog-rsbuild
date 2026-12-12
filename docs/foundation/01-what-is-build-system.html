@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="构建系统不是「把 JS 拼起来」这么简单。它要处理非 JS 资源、模块依赖、开发态按需服务、生产态打包优化，以及最终产物的可部署性。先建立这条统一链路，后面看任何工具都能对号入座。">
+<title>01 · 构建系统到底是什么：从源码到产物 · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../foundation/index.html">构建体系概览</a> / 01 · 构建系统到底是什么：从源码到产物</div>
+  <div class="article-head">
+    
+    <h1>01 · 构建系统到底是什么：从源码到产物</h1>
+    <p class="digest">构建系统不是「把 JS 拼起来」这么简单。它要处理非 JS 资源、模块依赖、开发态按需服务、生产态打包优化，以及最终产物的可部署性。先建立这条统一链路，后面看任何工具都能对号入座。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#先给一个不绕弯的定义">先给一个不绕弯的定义</a><a href="#输入不只是-javascript">输入不只是 JavaScript</a><a href="#一条完整链路">一条完整链路</a><a href="#开发与生产为什么分叉">开发与生产为什么分叉</a><a href="#产物里到底有什么">产物里到底有什么</a><a href="#构建系统在工具链里的位置">构建系统在工具链里的位置</a><a href="#小结">小结</a></aside>
+    <article class="markdown"><h1 id="01-构建系统到底是什么-从源码到产物">01 · 构建系统到底是什么：从源码到产物</h1>
+<h2 id="先给一个不绕弯的定义">先给一个不绕弯的定义</h2>
+<p><strong>构建系统 = 把开发者写的源码和资源，转换成浏览器/运行时可以直接执行的东西，并提供开发期反馈的一整套工具链。</strong></p>
+<p>它至少要做两件事：</p>
+<ol>
+<li><strong>开发态</strong>：让你改一行代码后尽快看到结果（启动快、HMR 快）</li>
+<li><strong>生产态</strong>：产出体积小、加载快、可部署到静态托管或服务端的文件</li>
+</ol>
+<p>所以「构建工具」通常不是一个函数，而是一组能力：</p>
+<ul>
+<li>命令行与配置</li>
+<li>开发服务器</li>
+<li>转换器（TS / JSX / Sass / Less / Vue SFC…）</li>
+<li>打包器（bundler）</li>
+<li>优化器（minify / tree shaking / 分包）</li>
+<li>插件系统</li>
+<li>产物与 sourcemap</li>
+</ul>
+<h2 id="输入不只是-javascript">输入不只是 JavaScript</h2>
+<p>一个真实项目里，入口可能长这样：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">import './style.scss'
+import icon from './icon.svg'
+import { Button } from '@/components'
+
+export function App() {
+  return &lt;Button icon={icon} /&gt;
+}</code></pre></div>
+<p>这里面至少有：</p>
+<ul>
+<li><code class="inline">.ts</code>：需要类型擦除与语法转换</li>
+<li><code class="inline">.tsx</code>：JSX 转换</li>
+<li><code class="inline">.scss</code>：需要编译成 CSS</li>
+<li><code class="inline">.svg</code>：需要变成 URL、内联字符串或 React 组件</li>
+<li><code class="inline">@/components</code>：路径别名，需要解析</li>
+<li><code class="inline">Button</code>：来自另一个模块，需要进入依赖图</li>
+</ul>
+<p>构建系统的工作，就是把这些「浏览器不认识或不能高效直接使用」的东西，整理成浏览器认识的东西。</p>
+<h2 id="一条完整链路">一条完整链路</h2>
+<p>不管是 Vite、Rsbuild、Webpack 还是纯 Rollup，底层都可以映射到下面这条链路：</p>
+<div class="table-wrap"><table><thead><tr><th>阶段</th><th>做什么</th><th>典型工具 / 概念</th></tr></thead><tbody><tr><td>1. 读取入口</td><td>从 <code class="inline">entry</code> 开始找到第一批模块</td><td><code class="inline">entry</code>、<code class="inline">index.html</code></td></tr><tr><td>2. 解析依赖</td><td>处理相对路径、别名、包名、条件导出</td><td>resolver、alias、<code class="inline">exports</code></td></tr><tr><td>3. 转换源码</td><td>TS/JSX/Sass/Vue 等变成可处理模块</td><td>esbuild、SWC、Babel、Lightning CSS</td></tr><tr><td>4. 构建模块图</td><td>记录模块之间的依赖关系</td><td>module graph</td></tr><tr><td>5. 打包 / 服务</td><td>dev 按需服务，build 合成 bundle</td><td>bundler、dev server</td></tr><tr><td>6. 优化</td><td>摇树、压缩、分包、哈希</td><td>tree shaking、minify、code splitting</td></tr><tr><td>7. 输出产物</td><td>写 JS/CSS/HTML/资源与 sourcemap</td><td><code class="inline">dist/</code>、<code class="inline">site-dist/</code></td></tr></tbody></table></div>
+<p>关键认知：<strong>第 1–4 步几乎任何构建工具都要做；差异主要在第 5–6 步的实现，以及第 7 步的封装程度。</strong></p>
+<h2 id="开发与生产为什么分叉">开发与生产为什么分叉</h2>
+<p>早期 Vite 用 esbuild + Rollup 两套工具，本质原因就是 dev 和 build 的目标不同：</p>
+<ul>
+<li><strong>dev</strong>：模块变化频繁，追求启动速度和热更新延迟。可以把模块保持独立，通过浏览器原生 ESM 按需加载。</li>
+<li><strong>build</strong>：要上线，追求请求数少、缓存友好、体积小。必须打包、分包、压缩、加哈希。</li>
+</ul>
+<p>于是出现两种开发服务器思路：</p>
+<div class="table-wrap"><table><thead><tr><th>思路</th><th>代表</th><th>特点</th></tr></thead><tbody><tr><td>Bundle-based dev</td><td>Webpack、Rsbuild、Rspack</td><td>开发期也打包，dev/prod 产物一致性高</td></tr><tr><td>Unbundled dev</td><td>早期 Vite、Snowpack</td><td>开发期不打包，按需转换，启动极快</td></tr></tbody></table></div>
+<p>这不是对错问题，而是取舍。Vite 8 换用 Rolldown 后，方向正是把两条链路统一成一套 Rust 工具链，减少 dev/prod 行为差异。</p>
+<h2 id="产物里到底有什么">产物里到底有什么</h2>
+<p>以一次典型生产构建为例，<code class="inline">dist/</code> 里通常有：</p>
+<div class="code-block"><pre><code>dist/
+├── index.html          # 注入了带哈希的 script/link
+├── assets/
+│   ├── index-a1b2c3.js # 入口 chunk
+│   ├── vendor-d4e5f6.js# 共享 chunk
+│   ├── index-789abc.css
+│   └── logo-123def.svg # 被 hash 过的静态资源
+├── asset-manifest.json # 可选：资源映射
+└── index.html.map      # 可选：sourcemap</code></pre></div>
+<p>几个概念后面会反复出现：</p>
+<ul>
+<li><strong>chunk</strong>：打包后的一组模块集合，不一定等于入口</li>
+<li><strong>bundle</strong>：可执行的输出文件，通常由多个 chunk 组成</li>
+<li><strong>asset</strong>：JS/CSS 之外的输出，如图片、字体、WASM</li>
+<li><strong>sourcemap</strong>：把产物位置映射回源码的位置信息</li>
+<li><strong>content hash</strong>：根据内容生成的文件名片段，用于长期缓存</li>
+</ul>
+<h2 id="构建系统在工具链里的位置">构建系统在工具链里的位置</h2>
+<div class="code-block"><pre><code>开发者
+  ↓ 写源码
+构建系统（Vite / Rsbuild / Webpack）
+  ↓ 调用
+内核（Rolldown / Rspack / Rollup / esbuild）
+  ↓ 调用
+编译器 / 解析器（Oxc / SWC / Babel / PostCSS）
+  ↓ 输出
+静态资源 → 浏览器 / CDN / 服务端</code></pre></div>
+<p>这张图先记住。<strong>下一篇文章专门讲「内核」和「整机」的分层，以及为什么 esbuild、Rspack、Rolldown 不是同一层的东西。</strong></p>
+<h2 id="小结">小结</h2>
+<ul>
+<li>构建系统解决的是「开发体验 + 生产产物」两件事，不是单纯拼 JS</li>
+<li>所有构建工具都绕不开解析、转换、模块图、优化、输出这几步</li>
+<li>dev 与 build 的目标是冲突的，所以工具会在这一处分叉</li>
+<li>判断一个构建工具，先看它在上面那张图的哪一层</li>
+</ul>
+<p>配套 Demo 用时间轴播放同一份源码在 dev 与 build 下的不同路径，可以直观看到「分叉」发生在哪里。</p><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · 构建链路播放器：dev 与 build 的分流</h2><a class="demo-open" href="../demos/08-build-pipeline.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/08-build-pipeline.html" title="构建链路播放器：dev 与 build 的分流" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <span></span>
+    <a class="next" href="../foundation/02-kernels-and-machines.html">02 · 内核与整机：bundler、build tool、compiler 的分层 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="按 esbuild → Rollup → Vite → Rspack / Rsbuild 的顺序逐个深入；Oxc 与 Rolldown 会讲到底层 parser、IR、优化与代码生成。原有的 Rsbuild 入门与源码文章整体归入这一卷，编号 R / S 表示原入门 / 原源码系列。">
+<title>工具深度解析 · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="content">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / 工具深度解析</div>
+  <h1>工具深度解析 · 15 篇</h1>
+  <p class="lead">按 esbuild → Rollup → Vite → Rspack / Rsbuild 的顺序逐个深入；Oxc 与 Rolldown 会讲到底层 parser、IR、优化与代码生成。原有的 Rsbuild 入门与源码文章整体归入这一卷，编号 R / S 表示原入门 / 原源码系列。</p>
+  <div class="cards"><a class="card" href="../deep-dive/01-what-is-rsbuild.html">
+    <div class="card-top"><span class="badge dark">源码</span><span class="num">R1</span></div>
+    <h3>01 · 认识 Rsbuild：它到底解决了什么问题</h3>
+    <p>从 Rspack 到 Rstack，理解 Rsbuild 的定位、能力边界与适用场景。</p>
+    <span class="card-link">进入深挖 →</span>
+  </a>
+<a class="card" href="../deep-dive/02-quick-start.html">
+    <div class="card-top"><span class="badge dark">源码</span><span class="num">R2</span></div>
+    <h3>02 · 快速上手：五分钟跑通第一个项目</h3>
+    <p>用 create-rsbuild 初始化项目，认识目录结构、配置文件和 dev/build/preview 三条命令。</p>
+    <span class="card-link">进入深挖 →</span>
+  </a>
+<a class="card" href="../deep-dive/03-configuration.html">
+    <div class="card-top"><span class="badge dark">源码</span><span class="num">R3</span></div>
+    <h3>03 · 核心配置详解与配置实验台</h3>
+    <p>按 base / source / output / html / server / dev / performance / tools 分组梳理 Rsbuild 配置，并用交互实验台观察配置如何变成 Rspack 配置。</p>
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="../deep-dive/04-plugins.html">
+    <div class="card-top"><span class="badge dark">源码</span><span class="num">R4</span></div>
+    <h3>04 · 插件与框架接入：写第一个 Rsbuild 插件</h3>
+    <p>掌握官方插件的用法、插件结构、生命周期 hook 与环境插件，并写出自己的第一个插件。</p>
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="../deep-dive/05-advanced.html">
+    <div class="card-top"><span class="badge dark">源码</span><span class="num">R5</span></div>
+    <h3>05 · 高级能力：多环境、模块联邦与性能优化</h3>
+    <p>用 environments 一次构建多份产物，配置模块联邦、构建缓存与资源加载策略，并了解常见迁移路径。</p>
+    <span class="card-link">进入深挖 →</span>
+  </a>
+<a class="card" href="../deep-dive/06-debug.html">
+    <div class="card-top"><span class="badge dark">源码</span><span class="num">R6</span></div>
+    <h3>06 · 调试、排错与构建产物分析</h3>
+    <p>用 inspect、日志与 Rsdoctor 看清构建过程，系统处理常见报错与产物问题。</p>
+    <span class="card-link">进入深挖 →</span>
+  </a>
+<a class="card" href="../deep-dive/00-source-map.html">
+    <div class="card-top"><span class="badge dark">源码</span><span class="num">S0</span></div>
+    <h3>00 · 源码地图：从哪里开始读 Rsbuild</h3>
+    <p>一张地图看清 packages/core/src 的目录职责与推荐阅读顺序。</p>
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="../deep-dive/01-create-rsbuild.html">
+    <div class="card-top"><span class="badge dark">源码</span><span class="num">S1</span></div>
+    <h3>01 · 实例诞生：createRsbuild 与 Context</h3>
+    <p>逐段拆解 createRsbuild：环境变量、配置加载、context 创建、插件初始化和方法组装。</p>
+    <span class="card-link">进入深挖 →</span>
+  </a>
+<a class="card" href="../deep-dive/02-config-system.html">
+    <div class="card-top"><span class="badge dark">源码</span><span class="num">S2</span></div>
+    <h3>02 · 配置系统：从文件到归一化配置</h3>
+    <p>拆解 loadConfig、defaultConfig、mergeConfig、initConfigs 与多环境配置生成过程。</p>
+    <span class="card-link">进入深挖 →</span>
+  </a>
+<a class="card" href="../deep-dive/03-plugin-system.html">
+    <div class="card-top"><span class="badge dark">源码</span><span class="num">S3</span></div>
+    <h3>03 · 插件系统：hook 是怎么跑起来的</h3>
+    <p>深入 hooks.ts、pluginManager.ts 与 initPluginAPI：hook 分组、chain/batch 语义和插件 API 的生成方式。</p>
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="../deep-dive/04-compile-pipeline.html">
+    <div class="card-top"><span class="badge dark">源码</span><span class="num">S4</span></div>
+    <h3>04 · 编译链路：从 Rsbuild 配置到 Rspack Compiler</h3>
+    <p>拆解 generateRspackConfig、createCompiler 与 build，看清 dev/build 两条生命周期的完整顺序。</p>
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="../deep-dive/05-dev-server.html">
+    <div class="card-top"><span class="badge dark">源码</span><span class="num">S5</span></div>
+    <h3>05 · 开发服务器与 HMR：一次热更新的旅程</h3>
+    <p>解析 server/、client/ 与 restart.ts：dev server 如何启动、HMR 客户端如何连接、配置变更如何触发重启。</p>
+    <span class="card-link">进入深挖 →</span>
+  </a>
+<a class="card" href="../deep-dive/06-builtin-plugins.html">
+    <div class="card-top"><span class="badge dark">源码</span><span class="num">S6</span></div>
+    <h3>06 · 内置插件与资源处理：Rsbuild 的能力从哪来</h3>
+    <p>盘点 plugins/、loader/ 与 rspack-plugins/ 目录，理解内置功能如何拆成插件以及自定义 transform 的落点。</p>
+    <span class="card-link">进入深挖 →</span>
+  </a>
+<a class="card" href="../deep-dive/07-vant-cli-case.html">
+    <div class="card-top"><span class="badge dark">源码</span><span class="num">S7</span></div>
+    <h3>07 · 实战案例：Vant CLI 如何用 Rsbuild 打造组件库文档站</h3>
+    <p>拆解 Vant CLI 的 compile-site：编程式 createRsbuild、插件组合、Markdown loader、虚拟模块与配置合并。</p>
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="../deep-dive/08-ast-layers.html">
+    <div class="card-top"><span class="badge dark">源码</span><span class="num">S8</span></div>
+    <h3>08 · Rsbuild 与 AST：语法树到底发生在哪一层</h3>
+    <p>Rsbuild core 自己不写 AST 遍历；AST 解析分布在 jiti、Rspack/SWC Next、PostCSS 和 Babel 插件中。逐层给出源码证据。</p>
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a></div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

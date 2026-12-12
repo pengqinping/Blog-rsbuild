@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="很多争论源于把不同层的工具放在一起比较。esbuild 是内核，Vite 是整机；Rspack 是内核，Rsbuild 是整机；Oxc 更底层，是编译器和解析器。厘清层级后，工具关系会突然变得简单。">
+<title>02 · 内核与整机：bundler、build tool、compiler 的分层 · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../foundation/index.html">构建体系概览</a> / 02 · 内核与整机：bundler、build tool、compiler 的分层</div>
+  <div class="article-head">
+    
+    <h1>02 · 内核与整机：bundler、build tool、compiler 的分层</h1>
+    <p class="digest">很多争论源于把不同层的工具放在一起比较。esbuild 是内核，Vite 是整机；Rspack 是内核，Rsbuild 是整机；Oxc 更底层，是编译器和解析器。厘清层级后，工具关系会突然变得简单。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#为什么一定要分层">为什么一定要分层</a><a href="#第三层-编译器-解析器">第三层：编译器 / 解析器</a><a href="#第二层-bundler-内核">第二层：Bundler 内核</a><a href="#第一层-整机-build-tool">第一层：整机（Build tool）</a><a href="#三层之间怎么调用">三层之间怎么调用</a><a href="#一个实用的判断方法">一个实用的判断方法</a><a href="#为什么-vite-换内核不改配置">为什么 Vite 换内核不改配置</a><a href="#小结">小结</a></aside>
+    <article class="markdown"><h1 id="02-内核与整机-bundler-build-tool-compiler-的分层">02 · 内核与整机：bundler、build tool、compiler 的分层</h1>
+<h2 id="为什么一定要分层">为什么一定要分层</h2>
+<p>经常看到这类问题：</p>
+<ul>
+<li>「Vite 和 esbuild 选哪个？」</li>
+<li>「Rsbuild 是不是 Rspack 的别名？」</li>
+<li>「Rolldown 要取代 Vite 吗？」</li>
+</ul>
+<p>这些问题之所以难回答，是因为把不同层的东西放在了同一个维度比较。就像拿「发动机」和「整车」比谁更快——没有意义。</p>
+<p>构建体系可以分成三层：</p>
+<div class="code-block"><pre><code>整机层   Vite / Rsbuild / Webpack / CRA / Vue CLI
+           ↓ 调用
+内核层   Rollup / esbuild / Rspack / Rolldown
+           ↓ 调用
+编译层   Oxc / SWC / Babel / PostCSS / Lightning CSS</code></pre></div>
+<h2 id="第三层-编译器-解析器">第三层：编译器 / 解析器</h2>
+<p>这一层最接近源码，负责把字符流变成结构，再做转换。</p>
+<div class="table-wrap"><table><thead><tr><th>工具</th><th>语言</th><th>主要职责</th></tr></thead><tbody><tr><td>Oxc</td><td>Rust</td><td>JS/TS parser、语义分析、transform、minifier</td></tr><tr><td>SWC</td><td>Rust</td><td>JS/TS 解析与转换，Rspack 默认使用</td></tr><tr><td>Babel</td><td>JavaScript</td><td>JS AST 转换，插件生态最丰富</td></tr><tr><td>PostCSS</td><td>JavaScript</td><td>CSS AST 转换</td></tr><tr><td>Lightning CSS</td><td>Rust</td><td>CSS 解析、降级、压缩</td></tr></tbody></table></div>
+<p>它们通常不关心「入口在哪」「chunk 怎么切」，只关心「把这段代码变成另一段代码」。</p>
+<p><strong>源码架构预告</strong>：深挖卷会拆 Oxc 的 <code class="inline">parser → semantic → transformer → minifier</code> 流水线，以及 SWC Next 的扁平 ESTree AST 设计。那一层才是真正「碰 AST」的地方。</p>
+<h2 id="第二层-bundler-内核">第二层：Bundler 内核</h2>
+<p>这一层负责把模块组织起来，处理依赖图、打包、分包、输出。</p>
+<div class="table-wrap"><table><thead><tr><th>工具</th><th>语言</th><th>特点</th></tr></thead><tbody><tr><td>Rollup</td><td>JavaScript</td><td>插件 API 优雅，Tree Shaking 强，Vite 旧版生产构建用它</td></tr><tr><td>esbuild</td><td>Go</td><td>极快，内置 TS/JSX/CSS 转换与压缩，API 简单</td></tr><tr><td>Rspack</td><td>Rust</td><td>兼容 Webpack 生态，内置 SWC 与 Lightning CSS</td></tr><tr><td>Rolldown</td><td>Rust</td><td>Vite 8 的统一 bundler，兼容 Rollup/Vite 插件 API，底层用 Oxc</td></tr></tbody></table></div>
+<p>注意 <strong>esbuild 特殊</strong>：它既是内核，又自带编译能力（TS/JSX/CSS 转换、minify），所以它比 Rollup 更"一体化"，但仍然不是整机。</p>
+<p><strong>源码架构预告</strong>：Rspack 的 <code class="inline">rspack_core</code> crate、Rolldown 的 module loader / linker / codegen 会在深挖卷逐层拆开。</p>
+<h2 id="第一层-整机-build-tool">第一层：整机（Build tool）</h2>
+<p>这一层把内核、编译能力、开发服务器、配置体系、插件生态封装成开箱即用的产品。</p>
+<div class="table-wrap"><table><thead><tr><th>工具</th><th>底层内核</th><th>定位</th></tr></thead><tbody><tr><td>Vite 8</td><td>Rolldown + Oxc</td><td>前端开发体验优先的构建工具</td></tr><tr><td>Vite 7 及以前</td><td>esbuild + Rollup</td><td>双内核：dev 用 esbuild，build 用 Rollup</td></tr><tr><td>Rsbuild 2</td><td>Rspack + SWC Next</td><td>开箱即用、兼容 Webpack 生态的构建工具</td></tr><tr><td>Webpack</td><td>自身即内核</td><td>老牌整机，生态最大</td></tr></tbody></table></div>
+<p>整机之间才是可以正面比较的对象：<strong>Vite vs Rsbuild vs Webpack</strong>，而不是 Vite vs esbuild。</p>
+<h2 id="三层之间怎么调用">三层之间怎么调用</h2>
+<p>以 Rsbuild 为例：</p>
+<div class="code-block"><pre><code>rsbuild build
+  → createRsbuild() 读配置、跑 hooks
+  → generateRspackConfig() 生成 Rspack 配置
+  → rspack.build()
+      → builtin:swc-loader 转换 TS/JSX
+      → builtin:lightningcss-loader 处理 CSS
+      → rspack_core 打包输出</code></pre></div>
+<p>以 Vite 8 为例：</p>
+<div class="code-block"><pre><code>vite build
+  → 读 vite.config.ts
+  → Rolldown 统一打包
+      → Oxc 解析与转换
+      → Oxc minifier 压缩
+      → codegen 输出</code></pre></div>
+<p>两者结构很像：<strong>整机负责编排，内核负责打包，编译层负责语法。</strong></p>
+<h2 id="一个实用的判断方法">一个实用的判断方法</h2>
+<p>拿到一个工具，问三个问题：</p>
+<ol>
+<li>它有没有自己的 dev server 和配置文件体系？→ 整机层</li>
+<li>它的核心是不是「输入模块图，输出 chunk」？→ 内核层</li>
+<li>它是不是把源码变成 AST 再变回去？→ 编译层</li>
+</ol>
+<p>按这个标准：</p>
+<ul>
+<li><code class="inline">vite</code>：整机</li>
+<li><code class="inline">rolldown</code>：内核</li>
+<li><code class="inline">oxc</code>：编译层</li>
+<li><code class="inline">rsbuild</code>：整机</li>
+<li><code class="inline">rspack</code>：内核</li>
+<li><code class="inline">esbuild</code>：内核 + 部分编译能力</li>
+<li><code class="inline">postcss</code>：编译层（CSS）</li>
+</ul>
+<h2 id="为什么-vite-换内核不改配置">为什么 Vite 换内核不改配置</h2>
+<p>Vite 8 从 esbuild + Rollup 换成 Rolldown + Oxc，但用户配置基本不变。原因就是<strong>整机层和内核层之间有适配层</strong>：</p>
+<ul>
+<li>插件 API 保持 Rollup 风格，Rolldown 兼容它</li>
+<li>Vite 自己的配置字段是整机层的契约</li>
+<li>内核替换发生在适配层以下</li>
+</ul>
+<p>这也是分层最大的价值：<strong>上层稳定，下层可替换。</strong></p>
+<h2 id="小结">小结</h2>
+<ul>
+<li>不同层的工具不该直接比较</li>
+<li>记住一条链：整机 → 内核 → 编译层</li>
+<li>esbuild 是「带编译能力的内核」，不是整机</li>
+<li>Vite 8 之所以能平滑换内核，是因为分层和适配层做得好</li>
+</ul>
+<p>配套 Demo 可以输入任意工具名，立刻看到它被放到哪一层、调用谁、被谁调用。</p><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · 工具层级定位器：把工具放回正确的层</h2><a class="demo-open" href="../demos/09-tool-layers.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/09-tool-layers.html" title="工具层级定位器：把工具放回正确的层" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <a class="prev" href="../foundation/01-what-is-build-system.html">← 01 · 构建系统到底是什么：从源码到产物</a>
+    <a class="next" href="../foundation/03-module-graph.html">03 · 模块图、依赖解析、Tree Shaking 与分包 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>
