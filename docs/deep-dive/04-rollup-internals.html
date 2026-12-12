@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="这篇接上一卷的接口层，按真实调用链往下走。你会看到 Rollup 为什么用&quot;悲观默认 + 反复迭代&quot;做 Tree Shaking，为什么入口导出要等到第二轮才 include，以及动态 import 场景下如何通过交集 / 并集计算&quot;加载时一定已在内存里的代码&quot;。">
+<title>04 · Rollup 源码细读：模块图、Tree Shaking 与 Chunk · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / 04 · Rollup 源码细读：模块图、Tree Shaking 与 Chunk</div>
+  <div class="article-head">
+    <span class="badge dark">源码</span>
+    <h1>04 · Rollup 源码细读：模块图、Tree Shaking 与 Chunk</h1>
+    <p class="digest">这篇接上一卷的接口层，按真实调用链往下走。你会看到 Rollup 为什么用&quot;悲观默认 + 反复迭代&quot;做 Tree Shaking，为什么入口导出要等到第二轮才 include，以及动态 import 场景下如何通过交集 / 并集计算&quot;加载时一定已在内存里的代码&quot;。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#一-入口-rollupinternal-把生命周期钉死">一、入口：rollupInternal 把生命周期钉死</a><a href="#二-moduleloader-一个模块是怎么进图的">二、ModuleLoader：一个模块是怎么进图的</a><a href="#插件-hook-的真实顺序">插件 hook 的真实顺序</a><a href="#外部模块分流">外部模块分流</a><a href="#三-module-ast-magicstring-与绑定">三、Module：AST、MagicString 与绑定</a><a href="#import-export-不是立刻绑到变量">import / export 不是立刻绑到变量</a><a href="#四-ast-节点-悲观默认与多-pass-迭代">四、AST 节点：悲观默认与多 pass 迭代</a><a href="#五-tree-shaking-为什么是多-pass">五、Tree Shaking：为什么是多 pass</a><a href="#六-chunk-分配-用-bigint-位掩码表达-被哪些入口依赖">六、Chunk 分配：用 BigInt 位掩码表达&quot;被哪些入口依赖&quot;</a><a href="#动态-import-的反直觉处理">动态 import 的反直觉处理</a><a href="#小-chunk-合并">小 chunk 合并</a><a href="#七-输出-facade-hash-占位符与-finaliser">七、输出：facade、hash 占位符与 finaliser</a><a href="#把两篇串起来">把两篇串起来</a></aside>
+    <article class="markdown"><h1 id="04-rollup-源码细读-模块图-tree-shaking-与-chunk">04 · Rollup 源码细读：模块图、Tree Shaking 与 Chunk</h1>
+<h2 id="一-入口-rollupinternal-把生命周期钉死">一、入口：rollupInternal 把生命周期钉死</h2>
+<p><code class="inline">src/rollup/rollup.ts</code> 里公开的 <code class="inline">rollup()</code> 只是薄封装：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">export default function rollup(rawInputOptions: RollupOptions): Promise&lt;RollupBuild&gt; {
+  return rollupInternal(rawInputOptions, null);
+}</code></pre></div>
+<p>真正的主角是 <code class="inline">rollupInternal()</code>：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const { options: inputOptions } = await getInputOptions(rawInputOptions, registerWatchHooks !== null);
+initialiseTimers(inputOptions);
+await initWasm();                       // 准备 wasm 回退
+const graph = new Graph(inputOptions, registerWatchHooks);
+
+await catchUnfinishedHookActions(graph.pluginDriver, async () =&gt; {
+  try {
+    await graph.pluginDriver.hookParallel('buildStart', [inputOptions]);
+    await graph.build();
+  } catch (error_) {
+    // buildEnd(err) → closeBundle(err)
+  }
+  await graph.pluginDriver.hookParallel('buildEnd', []);
+});
+
+const result: RollupBuild = {
+  get cache() { return useCache ? graph.getCache() : undefined; },
+  async close() { await graph.pluginDriver.hookParallel('closeBundle', []); },
+  async generate(raw) { return handleGenerateWrite(false, ..., graph); },
+  async write(raw) { return handleGenerateWrite(true, ..., graph); },
+  get watchFiles() { return Object.keys(graph.watchFiles); }
+};</code></pre></div>
+<p>几个细节值得记：</p>
+<ul>
+<li><code class="inline">options</code> hook 在 <code class="inline">normalizeInputOptions</code> <strong>之前</strong>执行，逐个插件串行处理输入选项；</li>
+<li>失败路径严格是 <code class="inline">buildEnd(err)</code> → <code class="inline">closeBundle(err)</code>；如果 <code class="inline">buildEnd</code> 自己也抛了，会把两个错误合成 compound error 再交给 <code class="inline">closeBundle</code>；</li>
+<li><code class="inline">catchUnfinishedHookActions</code> 专门捕捉"插件 hook 返回了永远不 settle 的 Promise"这种静默失败；</li>
+<li><code class="inline">watchFiles</code> 来自 <code class="inline">Graph.watchFiles</code>，<strong>只有从文件系统读取的模块才会被登记</strong>；<code class="inline">load</code> 钩子返回的虚拟模块要插件自己 <code class="inline">this.addWatchFile()</code>。</li>
+</ul>
+<p>输出阶段 <code class="inline">handleGenerateWrite()</code>：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const bundle = new Bundle(outputOptions, unsetOptions, inputOptions, outputPluginDriver, graph);
+const generated = await bundle.generate(isWrite);
+if (isWrite) {
+  await Promise.all(Object.values(generated).map(chunk =&gt;
+    graph.fileOperationQueue.run(() =&gt; writeOutputFile(chunk, outputOptions, inputOptions))
+  ));
+  await outputPluginDriver.hookParallel('writeBundle', [outputOptions, generated]);
+}</code></pre></div>
+<p>写盘经过 <code class="inline">fileOperationQueue</code>（默认并发度 <code class="inline">maxParallelFileOps</code>），<code class="inline">writeBundle</code> 在所有文件写完后才触发。</p>
+<h2 id="二-moduleloader-一个模块是怎么进图的">二、ModuleLoader：一个模块是怎么进图的</h2>
+<p>加载链是一条递归：</p>
+<div class="code-block"><pre><code>addEntryModules
+  → loadEntryModule
+    → resolveId
+    → fetchModule
+      → addModuleSource
+        → load hook / fs.readFile
+        → shouldTransformCachedModule（命中缓存时）
+        → transform hook
+      → module.setSource(...)
+      → getResolveStaticDependencyPromises / getResolveDynamicImportPromises
+      → fetchModuleDependencies（递归 fetchModule）
+      → module.linkImports()
+      → moduleParsed hook</code></pre></div>
+<p><code class="inline">fetchModule()</code> 的两个去重机制是循环依赖不会失控的关键：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const existingModule = this.modulesById.get(id);
+if (existingModule instanceof Module) {
+  await this.handleExistingModule(existingModule, isEntry, isPreload);
+  return existingModule;                    // 已创建就直接复用
+}
+const module = new Module(...);
+this.modulesById.set(id, module);            // 先登记，再加载</code></pre></div>
+<p>以及 <code class="inline">modulesWithLoadedDependencies</code> 防止同一模块的依赖被重复递归展开。</p>
+<h3 id="插件-hook-的真实顺序">插件 hook 的真实顺序</h3>
+<p><code class="inline">addModuleSource()</code> 里先用 <code class="inline">hookFirst('load')</code>，没插件给内容才读文件：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const content = await this.pluginDriver.hookFirst('load', [id, { attributes }]);
+if (content !== null) return content;
+this.graph.watchFiles[id] = true;
+return await this.options.fs.readFile(id, { encoding: 'utf8' });</code></pre></div>
+<p>然后判断缓存：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">if (
+  cachedModule &amp;&amp;
+  !cachedModule.customTransformCache &amp;&amp;
+  cachedModule.originalCode === sourceDescription.code
+) {
+  module.updateOptions(cachedModule);
+  if (await this.pluginDriver.hookFirst('shouldTransformCachedModule', [cachedModule.info])) {
+    module.updateOptions(originalModuleOptions, { replaceExistingMeta: true });
+  } else {
+    await module.setSource(cachedModule);
+    return;                                  // 跳过 transform
+  }
+}</code></pre></div>
+<p>缓存命中条件很保守：源码字符串必须完全一致，且模块没被插件标记为自定义 transform 缓存。</p>
+<p><code class="inline">moduleParsed</code> 的时机不是"模块加载完"，而是"依赖的 id 都解析完"：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const loadAndResolveDependenciesPromise = waitForDependencyResolution(loadPromise)
+  .then(() =&gt; this.pluginDriver.hookParallel('moduleParsed', [module.info]));</code></pre></div>
+<p><code class="inline">waitForDependencyResolution</code> 等待的是 <code class="inline">resolveId</code> / <code class="inline">resolveDynamicImport</code> 的 promise，还不是依赖模块自身的完整加载。</p>
+<h3 id="外部模块分流">外部模块分流</h3>
+<p><code class="inline">fetchResolvedDependency()</code> 对 external 直接建 <code class="inline">ExternalModule</code>，不执行 <code class="inline">load</code> / <code class="inline">transform</code>，也不递归；对内部模块回到 <code class="inline">fetchModule()</code>。</p>
+<h2 id="三-module-ast-magicstring-与绑定">三、Module：AST、MagicString 与绑定</h2>
+<p><code class="inline">Module.setSource()</code> 是模块状态的总装配点：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">this.magicString = new MagicString(code, { filename });
+this.astContext = { /* addImport / traceVariable / include... */ };
+this.scope = new ModuleScope(this.graph.scope, this.astContext, this.importDescriptions);
+this.namespace = new NamespaceVariable(this.astContext);
+
+const astBuffer = await parseAsync(code, false, this.options.jsx !== false);
+this.ast = convertProgram(astBuffer, programParent, this.scope);</code></pre></div>
+<p>三条 AST 来源路径：</p>
+<ol>
+<li>缓存里已有 ESTree AST：按 <code class="inline">ast.type</code> 取对应节点构造器，再调用 <code class="inline">parseNode(ast)</code>；</li>
+<li>默认路径：<code class="inline">parseAsync()</code>（native parser）→ <code class="inline">convertProgram()</code>；</li>
+<li>插件访问 <code class="inline">module.info.ast</code> 时：懒执行 <code class="inline">parseAst()</code>，结果放进 <code class="inline">Graph.astLru = flru(5)</code>。</li>
+</ol>
+<h3 id="import-export-不是立刻绑到变量">import / export 不是立刻绑到变量</h3>
+<p>解析期只记录描述对象：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">this.importDescriptions.set(localName, {
+  module: null as never,     // 先占位
+  name,                      // 'default' | '*' | 具名
+  phase: 'source' | 'instance',
+  source,
+  start
+});</code></pre></div>
+<p><code class="inline">linkImports()</code> 之后才把 <code class="inline">module</code> 填上；<code class="inline">bindReferences()</code> 调用 <code class="inline">this.ast!.bind()</code> 让标识符绑定到作用域变量；真正跨模块解析发生在 <code class="inline">traceVariable()</code> / <code class="inline">getVariableForExportName()</code>：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const localVariable = this.scope.variables.get(name);
+if (localVariable) return localVariable;
+
+const importDescription = this.importDescriptions.get(name);
+if (importDescription) {
+  const otherModule = importDescription.module;
+  if (otherModule instanceof Module &amp;&amp; importDescription.name === '*') {
+    return otherModule.namespace;
+  }
+  return getVariableForExportNameRecursive(otherModule, importDescription.name, ...);
+}</code></pre></div>
+<p><code class="inline">export * from</code> 的解析有缓存（<code class="inline">namespaceReexportsByName</code>），循环 re-export 时用 <code class="inline">alternativeReexportModules</code> 改从当前 re-exporter 取变量，避免执行顺序被破坏。</p>
+<h2 id="四-ast-节点-悲观默认与多-pass-迭代">四、AST 节点：悲观默认与多 pass 迭代</h2>
+<p><code class="inline">src/ast/nodes/shared/Node.ts</code> 定义了节点契约：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">bind(): void                    // scope 建立后调用一次，解析变量
+hasEffects(context): boolean    // 这段代码会不会影响产物
+include(context, includeChildrenRecursively): void
+render(code: MagicString, options): void</code></pre></div>
+<p><code class="inline">NodeBase</code> 的默认实现用生成的 <code class="inline">childNodeKeys[this.type]</code> 递归遍历，<strong>而且默认是悲观的</strong>：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">hasEffects(context) {
+  if (!this.deoptimized) this.applyDeoptimizations();
+  for (const key of childNodeKeys[this.type]) {
+    // 任一子节点有副作用 =&gt; true
+  }
+  return false;
+}</code></pre></div>
+<p><code class="inline">src/AGENTS.md</code> 把这条写成设计原则：</p>
+<blockquote><code class="inline">ExpressionEntity</code> defaults are intentionally pessimistic (everything has effects, unknown values); new entities only override methods to be more precise — when in doubt, deoptimize instead of asserting.</blockquote>
+<p>也就是说，Rollup 不会轻易断言"这段没副作用"，更愿意在不确定时<strong>降级优化</strong>。未知节点类型走 <code class="inline">UnknownNode</code> 兜底， aggressively deoptimize。</p>
+<p><code class="inline">include()</code> 期间如果发现新的变量被使用，会调用 <code class="inline">requestTreeshakingPass()</code>，把 <code class="inline">graph.needsTreeshakingPass</code> 置为 true。缓存了结论的实体必须注册 <code class="inline">deoptimizeCache()</code>，否则变量被重新赋值后会读到过期结果。高频判定的结果用 <code class="inline">flags</code> 位字段缓存（<code class="inline">isFlagSet</code> / <code class="inline">setFlag</code>），避免重复计算。</p>
+<p>渲染阶段修改的是共享的 <code class="inline">MagicString</code>（在 <code class="inline">Module.render()</code> 里 clone 一份），标识符改名用：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">code.overwrite(start, end, name, { contentOnly: true, storeName: true });</code></pre></div>
+<p><code class="inline">storeName</code> 把原名记进 sourcemap 的 <code class="inline">names</code>，<code class="inline">contentOnly</code> 保证只覆盖标识符本身、不破坏相邻追加的内容。</p>
+<h2 id="五-tree-shaking-为什么是多-pass">五、Tree Shaking：为什么是多 pass</h2>
+<p><code class="inline">Graph.includeStatements()</code> 是整个分析阶段的心脏：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const entryModules = [...this.entryModules, ...this.implicitEntryModules];
+for (const module of entryModules) markModuleAndImpureDependenciesAsExecuted(module);
+
+if (this.options.treeshake) {
+  let treeshakingPass = 1;
+  do {
+    this.needsTreeshakingPass = false;
+    for (const module of this.modules) {
+      if (module.isExecuted) {
+        module.hasTreeShakingPassStarted = true;
+        if (module.info.moduleSideEffects === 'no-treeshake') {
+          module.includeAllInBundle();
+        } else {
+          module.include();
+        }
+        for (const entity of this.newlyIncludedVariableInits) { /* include */ }
+      }
+    }
+    if (treeshakingPass === 1) {
+      // 只在第一轮之后 include 导出，避免 TDZ 检测出问题
+      for (const module of entryModules) {
+        if (module.preserveSignature !== false) {
+          module.includeAllExports();
+          this.needsTreeshakingPass = true;
+        }
+      }
+    }
+  } while (this.needsTreeshakingPass);
+}</code></pre></div>
+<p>这里有四个关键点：</p>
+<ul>
+<li><strong>根是入口模块 + 隐式入口</strong>，先标记为 executed；</li>
+<li><strong>每轮遍历所有 <code class="inline">isExecuted</code> 模块</strong>，调用 <code class="inline">module.include()</code>；</li>
+<li><strong>入口导出延后到第二轮</strong>：源码注释明确说是为了 TDZ（暂时性死区）检测逻辑；</li>
+<li><strong>只要任一 <code class="inline">includeVariable()</code> 发现了新的未 include 变量，就置 <code class="inline">needsTreeshakingPass = true</code> 再来一轮</strong>。</li>
+</ul>
+<p><code class="inline">Module.includeVariable()</code> 里：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">const { included, module: variableModule } = variable;
+variable.includePath(path, context);
+if (included) { /* 已包含，只传播副作用依赖 */ return; }
+
+this.graph.needsTreeshakingPass = true;
+variableModule.includeModuleInExecution();
+// 把相关副作用模块也拉进执行图</code></pre></div>
+<p>副作用依赖通过 <code class="inline">sideEffectDependenciesByVariable: Map&lt;Variable, Set&lt;Module&gt;&gt;</code> 记录。<code class="inline">getDependenciesToBeIncluded()</code> 会递归判断：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">if (!dependency.info.moduleSideEffects &amp;&amp; !alwaysCheckedDependencies.has(dependency)) continue;
+if (dependency instanceof ExternalModule || dependency.hasEffects()) {
+  relevantDependencies.add(dependency);
+} else {
+  addSideEffectDependencies(dependency.dependencies);   // 继续往下找
+}</code></pre></div>
+<p>这就是 Rollup 和 esbuild 的一个根本差别：<strong>esbuild 在 linker 里按 part 图做一次可达性遍历；Rollup 靠多 pass 迭代到不动点，因为变量引用关系本身会在过程中被 deoptimize 和扩展</strong>。慢一些，但语义更细，尤其是循环依赖、re-export、运行时重写变量这些场景。</p>
+<h2 id="六-chunk-分配-用-bigint-位掩码表达-被哪些入口依赖">六、Chunk 分配：用 BigInt 位掩码表达"被哪些入口依赖"</h2>
+<p><code class="inline">src/utils/chunkAssignment.ts</code> 的 <code class="inline">getChunkAssignments()</code> 是代码分割的核心。算法用一句话概括：</p>
+<blockquote>拥有相同 dependent entries（依赖它的入口集合）的模块，总是被一起加载，因此放进同一个 chunk。</blockquote>
+<p>对每个模块收集入口集合后，用 BigInt 的位表示：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">let chunkSignature = 0n;
+for (const entryIndex of dependentEntries) {
+  chunkSignature |= 1n &lt;&lt; BigInt(entryIndex);
+}
+(chunkModules[String(chunkSignature)] ||= {
+  dependentEntries: new Set(dependentEntries),
+  modules: []
+}).modules.push(module);</code></pre></div>
+<p>例如 A、B 都被入口 X、Y 依赖，C 只被 X 依赖：</p>
+<div class="code-block"><pre><code>A: 0b11 → chunk A
+B: 0b11 → chunk A
+C: 0b01 → chunk C</code></pre></div>
+<h3 id="动态-import-的反直觉处理">动态 import 的反直觉处理</h3>
+<p>源码注释给了一个经典例子：</p>
+<div class="code-block"><pre><code>A -&gt; B（静态）, A =&gt; C（动态）, C -&gt; B</code></pre></div>
+<p>初始分配会得到 <code class="inline">A | B | AC</code> 三个 chunk。但 C 只能从 A 加载，加载 C 时 A 和 B 一定已经在内存里，所以 B 不需要因为 C 而独立成共享 chunk。最终只需 <code class="inline">A+B</code> 和 <code class="inline">C</code>。</p>
+<p>实现方式是计算"加载动态入口 D 时一定已经在内存里的 atoms"：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">updatedLoadedAtoms &amp;=
+  staticDependencyAtomsByEntry[entryIndex] |
+  alreadyLoadedAtomsByEntry[entryIndex];</code></pre></div>
+<p>对所有会动态导入 D 的入口求<strong>交集</strong>。而如果动态 import 被 <code class="inline">await</code>（入口有 top-level await，或 awaited 链路上），改用<strong>并集</strong>：</p>
+<blockquote>this is a union and not an intersection: If any importer that is still evaluating while it awaits a dynamic entry has loaded an atom, merging that atom into the chunk of this importer would create a cycle.</blockquote>
+<p>然后用 <code class="inline">removeUnnecessaryDependentEntries()</code> 把这些"加载时已存在"的入口从模块的 dependent entries 里删掉，重新分组。TLA 循环中的模块会被单独隔离成 chunk，不参与合并。</p>
+<h3 id="小-chunk-合并">小 chunk 合并</h3>
+<p><code class="inline">manualChunks</code> 生成的 chunk 不参与合并，但会参与副作用分析。其他小 chunk 按 <code class="inline">minChunkSize</code> 分区后尝试合并，安全性检查两条：</p>
+<ul>
+<li>依赖副作用是目标 chunk correlated side effects 的子集；</li>
+<li>或者 dependent entries 是目标的子集，且副作用也满足子集关系。</li>
+</ul>
+<p>额外代码大小通过 <code class="inline">containedAtoms &amp; ~correlatedAtoms</code> 计算，超过限制就不合并。这一步解释了为什么 Rollup 的产物 chunk 数有时比你预期的少。</p>
+<h2 id="七-输出-facade-hash-占位符与-finaliser">七、输出：facade、hash 占位符与 finaliser</h2>
+<p><code class="inline">Bundle.generate()</code> 的顺序：</p>
+<div class="code-block"><pre><code>renderStart
+  → generateChunks（getChunkAssignments → new Chunk → chunk.link → generateFacades）
+  → chunk.generateExports() / inlineTransitiveImports()
+  → renderChunks（每个 chunk 调 renderChunks → renderChunk hook）
+  → generateBundle
+  → finaliseAssets</code></pre></div>
+<p><code class="inline">Chunk</code> 有几个值得注意的机制：</p>
+<p><strong>Facade</strong>：当一个 chunk 里有多个入口、或者入口签名需要严格保留时，会生成一个"空模块列表"的 facade chunk，只负责对外暴露导出。它和真实代码 chunk 分离，避免暴露内部私有符号。</p>
+<p><strong>Hash 占位符</strong>：文件名含 <code class="inline">[hash]</code> 时不会立刻算 hash，而是先生成占位符：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">hash: size =&gt; hashPlaceholder || (hashPlaceholder = this.getPlaceholder(patternName, size || DEFAULT_HASH_SIZE))</code></pre></div>
+<p>等所有 chunk 渲染完、真实 hash 算出来，再由 <code class="inline">finalizeChunk()</code> 的 <code class="inline">replacePlaceholders()</code> 把文件名、<code class="inline">imports</code>、<code class="inline">dynamicImports</code>、<code class="inline">importedBindings</code> 里的占位符全部替换。Rollup 4 改用 url-safe base64 hash，hash 长度上限 21 字符。</p>
+<p><strong>Finaliser</strong>：<code class="inline">src/finalisers/</code> 下 <code class="inline">es.ts</code> / <code class="inline">cjs.ts</code> / <code class="inline">amd.ts</code> / <code class="inline">umd.ts</code> / <code class="inline">iife.ts</code> / <code class="inline">system.ts</code> 负责把渲染好的 <code class="inline">MagicStringBundle</code> 包成不同格式；<code class="inline">render()</code> 末尾调用：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">finalisers[format](renderedSource, renderOptions, outputOptions);</code></pre></div>
+<p><strong>magic-string 在运行时吗？</strong> 源码里确实 <code class="inline">import MagicString, { Bundle as MagicStringBundle } from 'magic-string'</code>，但 4.x 发布包把它<strong>打包进了 bundle</strong>：<code class="inline">dependencies</code> 只有 <code class="inline">@types/estree</code>，<code class="inline">magic-string</code> 只出现在 <code class="inline">devDependencies</code>。所以安装 <code class="inline">rollup</code> 不会额外装它，但源码和构建产物里都在用。这也是读 4.x 源码时容易误判的一点。</p>
+<h2 id="把两篇串起来">把两篇串起来</h2>
+<div class="code-block"><pre><code>rollup()
+  → options → buildStart
+  → Graph.build()
+      → ModuleLoader：resolveId → load → transform → moduleParsed
+      → Module.setSource：native parse → JS AST + MagicString + scope
+      → sortAndBindModules：bindReferences
+      → includeStatements：多 pass 迭代到不动点
+  → buildEnd
+  → bundle.generate() / write()
+      → getChunkAssignments：dependent entries + BigInt bitmask
+      → Chunk.link / facade / exports / render
+      → finalisers[format] → generateBundle → writeBundle → closeBundle</code></pre></div>
+<p>对照 esbuild 的一句话总结：<strong>esbuild 把"快"做成架构目标，Rollup 把"准"和"可扩展"做成架构目标</strong>。前者是并行编译管线，后者是语义分析 + 插件契约；Vite 8 用 Rolldown 想把两者合并，这正是我们后面要专门讲的一篇。</p><div class="article-nav">
+    <a class="prev" href="../deep-dive/03-rollup-architecture.html">← 03 · Rollup：架构总览与插件契约</a>
+    <a class="next" href="../deep-dive/01-what-is-rsbuild.html">01 · 认识 Rsbuild：它到底解决了什么问题 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

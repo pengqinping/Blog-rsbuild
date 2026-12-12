@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Demo · Rollup 双阶段实验室</title>
+<link rel="stylesheet" href="assets/demo.css">
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+</head>
+<body>
+<div id="app" class="demo-wrap" v-cloak>
+  <div class="demo-head">
+    <span class="demo-tag">工具深挖 · Demo 11</span>
+    <h1>Rollup 双阶段实验室</h1>
+    <p class="demo-desc">上半场走 build hooks，下半场走 output hooks；再切换入口与动态 import，看 dependent entries 的位掩码如何决定 chunk。教学模拟，依据 Rollup 4.70.2 源码。</p>
+  </div>
+
+  <div class="panel">
+    <div class="spread">
+      <span class="label">一、Hook 时间线</span>
+      <div class="row">
+        <button class="ghost" @click="reset">重置</button>
+        <button @click="playing ? pause() : play()">{{ playing ? '暂停' : '自动播放' }}</button>
+        <button @click="next" :disabled="stage >= stages.length - 1">下一步 →</button>
+      </div>
+    </div>
+    <div class="stages" style="margin-top:10px">
+      <div v-for="(s, i) in stages" :key="s.name" class="stage"
+        :class="{ active: i === stage, done: i < stage }" @click="jump(i)">
+        <span class="stage-no">{{ i < stage ? '✓' : i + 1 }}</span>
+        <span>{{ s.name }}</span>
+      </div>
+    </div>
+    <div class="explain" style="margin-top:12px">
+      <div class="spread">
+        <strong>{{ current.name }}</strong>
+        <span class="badge" :class="badgeClass(current.kind)">{{ current.kind }}</span>
+      </div>
+      <span class="path">{{ current.file }}</span>
+      <p>{{ current.detail }}</p>
+      <div class="row">
+        <template v-for="p in current.plugins" :key="p">
+          <span class="badge green">{{ p }}</span>
+        </template>
+        <span v-if="!current.plugins.length" class="label">无插件参与</span>
+      </div>
+    </div>
+    <div class="tip" v-if="current.first">
+      first 语义：按顺序询问插件，第一个返回非 null/undefined 的胜出；这里胜出的是 <strong>{{ current.plugins[0] || 'Rollup 默认' }}</strong>。
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="label" style="margin-bottom:8px">参与模拟的插件</div>
+    <table>
+      <thead><tr><th>插件</th><th>实现的 hooks</th><th>类型</th></tr></thead>
+      <tbody>
+        <tr v-for="p in plugins" :key="p.name">
+          <td>{{ p.name }}</td>
+          <td>{{ p.hooks.join('、') }}</td>
+          <td>{{ p.note }}</td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="tip">output-only 插件（如 terser）只实现输出阶段 hook，可以放在 <code>output.plugins</code>，不参与模块图分析。</div>
+  </div>
+
+  <div class="panel">
+    <div class="spread" style="margin-bottom:10px">
+      <span class="label">二、Chunk 分配器</span>
+      <div class="row">
+        <label><input type="checkbox" v-model="entries.X"> 入口 X</label>
+        <label><input type="checkbox" v-model="entries.Y"> 入口 Y</label>
+        <label><input type="checkbox" v-model="dynamic"> A 动态导入 D</label>
+      </div>
+    </div>
+    <div class="tip">静态图：X → A、B、C；Y → A、B。拥有相同 dependent entries 的模块进入同一个 chunk。</div>
+    <table style="margin-top:10px">
+      <thead><tr><th>模块</th><th>dependent entries</th><th>signature（BigInt）</th><th>chunk</th></tr></thead>
+      <tbody>
+        <tr v-for="row in assignment" :key="row.id">
+          <td>{{ row.id }}</td>
+          <td>{{ row.deps.join(', ') || '—' }}</td>
+          <td>{{ row.signature }}</td>
+          <td>{{ row.chunk }}</td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="tip" v-if="dynamic">
+      动态入口 D 加载时，A、B 已经在内存里（对所有动态 importer 求交集），所以从 A、B 的 dependent entries 中移除 D —— 省掉一个不必要的共享 chunk。
+    </div>
+    <div class="explain" style="margin-top:10px">
+      <strong>最终 chunk：{{ chunksText }}</strong>
+      <p>这就是 <code>getChunkAssignments()</code> 的核心：Bit 位表示入口集合，相同签名的模块当一个 chunk；再对动态 import 与 TLA 做保守修正。</p>
+    </div>
+  </div>
+</div>
+
+<script>
+const { createApp, ref, computed } = Vue
+
+createApp({
+  setup() {
+    const plugins = [
+      { name: 'alias', hooks: ['resolveId'], note: 'first' },
+      { name: 'typescript', hooks: ['transform'], note: 'sequential' },
+      { name: 'my-plugin', hooks: ['load', 'renderChunk'], note: 'first / sequential' },
+      { name: 'terser', hooks: ['renderChunk'], note: 'output-only' }
+    ]
+
+    const stages = [
+      { name: 'options', kind: 'sequential', file: 'rollup.ts · getProcessedInputOptions', detail: '构建阶段第一个 hook，逐个插件串行处理输入选项。', plugins: [] },
+      { name: 'buildStart', kind: 'parallel', file: 'rollup.ts · hookParallel', detail: '构建开始。各插件的 async hook 按插件顺序启动，但不互相等待。', plugins: [] },
+      { name: 'resolveId', kind: 'first', file: 'ModuleLoader.ts · loadEntryModule', detail: '入口与每个 import 的路径解析。第一个返回有效结果的插件胜出。', plugins: ['alias'], first: true },
+      { name: 'load', kind: 'first', file: 'ModuleLoader.ts · addModuleSource', detail: '插件提供模块内容；没有插件命中才读文件系统，并登记 watchFiles。', plugins: ['my-plugin'], first: true },
+      { name: 'transform', kind: 'sequential', file: 'ModuleLoader.ts · transform()', detail: '串行转换每个模块源码；命中缓存且 shouldTransformCachedModule 未要求重转时跳过。', plugins: ['typescript'] },
+      { name: 'moduleParsed', kind: 'parallel', file: 'ModuleLoader.ts · fetchModule', detail: '模块的静态与动态依赖 id 都解析完成后触发，可以访问 module.info。', plugins: [] },
+      { name: 'buildEnd', kind: 'parallel', file: 'rollup.ts · rollupInternal', detail: '构建阶段结束。出错时先执行 buildEnd(err)，再执行 closeBundle(err)。', plugins: [] },
+      { name: 'outputOptions', kind: 'sequential', file: 'rollup.ts · getOutputOptions', detail: '输出阶段第一个 hook。一份模块图可以对应多份 output 配置。', plugins: [] },
+      { name: 'renderStart', kind: 'parallel', file: 'Bundle.ts · generate()', detail: '输出渲染开始。此时 chunk 分配即将进行。', plugins: [] },
+      { name: 'renderChunk', kind: 'sequential', file: 'utils/renderChunks.ts', detail: '转换单个输出 chunk。output-only 插件在这里压缩代码。', plugins: ['my-plugin', 'terser'] },
+      { name: 'generateBundle', kind: 'sequential', file: 'Bundle.ts · generate()', detail: '产物写盘前的最后修改机会，可以增删 bundle 中的文件。', plugins: [] },
+      { name: 'writeBundle', kind: 'parallel', file: 'rollup.ts · handleGenerateWrite', detail: '所有文件写完后触发。JS API 若要触发 closeBundle，需要手动调用 bundle.close()。', plugins: [] }
+    ]
+
+    const stage = ref(0)
+    const playing = ref(false)
+    let timer = null
+    const current = computed(() => stages[stage.value])
+
+    function badgeClass(kind) {
+      return kind === 'first' ? 'green' : (kind === 'parallel' ? 'purple' : '')
+    }
+    function jump(i) { stage.value = i }
+    function next() { if (stage.value < stages.length - 1) stage.value++ }
+    function reset() { pause(); stage.value = 0 }
+    function pause() { playing.value = false; if (timer) clearInterval(timer); timer = null }
+    function play() {
+      if (stage.value >= stages.length - 1) stage.value = 0
+      playing.value = true
+      timer = setInterval(() => {
+        if (stage.value >= stages.length - 1) { pause(); return }
+        stage.value++
+      }, 1900)
+    }
+
+    const entries = ref({ X: true, Y: true })
+    const dynamic = ref(false)
+
+    const assignment = computed(() => {
+      const on = entries.value
+      const enabled = ['X', 'Y'].filter(k => on[k])
+      const staticDeps = { X: ['A', 'B', 'C'], Y: ['A', 'B'], A: [], B: [], C: [], D: [] }
+      const depMap = {}
+      for (const e of enabled) {
+        const seen = new Set([e])
+        const queue = [e]
+        while (queue.length) {
+          const m = queue.shift()
+          for (const d of staticDeps[m]) {
+            if (!seen.has(d)) { seen.add(d); queue.push(d) }
+          }
+        }
+        for (const m of seen) (depMap[m] ||= new Set()).add(e)
+      }
+      const entriesOrder = ['X', 'Y', 'D']
+      if (dynamic.value) {
+        depMap.D = new Set(['D'])
+        if (depMap.A) depMap.A.add('D')
+        if (depMap.B) depMap.B.add('D')
+        if (enabled.includes('X') && enabled.includes('Y')) {
+          depMap.A.delete('D')
+          depMap.B.delete('D')
+        }
+      }
+      const sigByModule = {}
+      const rows = ['X', 'Y', 'A', 'B', 'C', 'D'].filter(m => depMap[m]).map(m => {
+        const deps = entriesOrder.filter(e => depMap[m].has(e))
+        let sig = 0n
+        deps.forEach(e => { sig |= 1n << BigInt(entriesOrder.indexOf(e)) })
+        sigByModule[m] = String(sig)
+        return { id: m, deps, signature: '0b' + sig.toString(2) }
+      })
+      const groups = {}
+      rows.forEach(r => { (groups[r.signature] ||= []).push(r.id) })
+      rows.forEach(r => { r.chunk = groups[r.signature].join(' + ') })
+      return rows
+    })
+
+    const chunksText = computed(() => {
+      const seen = new Set(assignment.value.map(r => r.chunk))
+      return [...seen].join(' | ') || '无入口'
+    })
+
+    return { plugins, stages, stage, current, playing, badgeClass, jump, next, reset, play, pause,
+      entries, dynamic, assignment, chunksText }
+  }
+}).mount('#app')
+</script>
+</body>
+</html>

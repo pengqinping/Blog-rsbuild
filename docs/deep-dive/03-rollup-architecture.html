@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="Rollup 常被称为&quot;Tree Shaking 的发明者&quot;，但很多人对它的印象还停留在 acorn 时代。本文以 4.70.2 为准，讲清 Rollup 4 把 parser 迁到 Rust 之后的结构、Graph/ModuleLoader/Module/Chunk 的职责边界，以及 build 与 output 两套 hook 为什么必须分开。这是读懂源码细节篇的前提。">
+<title>03 · Rollup：架构总览与插件契约 · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / 03 · Rollup：架构总览与插件契约</div>
+  <div class="article-head">
+    <span class="badge dark">源码</span>
+    <h1>03 · Rollup：架构总览与插件契约</h1>
+    <p class="digest">Rollup 常被称为&quot;Tree Shaking 的发明者&quot;，但很多人对它的印象还停留在 acorn 时代。本文以 4.70.2 为准，讲清 Rollup 4 把 parser 迁到 Rust 之后的结构、Graph/ModuleLoader/Module/Chunk 的职责边界，以及 build 与 output 两套 hook 为什么必须分开。这是读懂源码细节篇的前提。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#一句话定位">一句话定位</a><a href="#先纠正一个常见印象-rollup-4-已经不用-acorn-了">先纠正一个常见印象：Rollup 4 已经不用 acorn 了</a><a href="#三个构建阶段">三个构建阶段</a><a href="#五个核心类">五个核心类</a><a href="#插件契约-build-hooks-与-output-hooks">插件契约：Build hooks 与 Output hooks</a><a href="#build-hooks-rollup-rollup-inputoptions-触发">Build hooks：`rollup.rollup(inputOptions)` 触发</a><a href="#output-hooks-bundle-generate-bundle-write-触发">Output hooks：`bundle.generate()` / `bundle.write()` 触发</a><a href="#和-esbuild-放一起看">和 esbuild 放一起看</a><a href="#源码地图与阅读顺序">源码地图与阅读顺序</a><a href="#边界">边界</a></aside>
+    <article class="markdown"><h1 id="03-rollup-架构总览与插件契约">03 · Rollup：架构总览与插件契约</h1>
+<h2 id="一句话定位">一句话定位</h2>
+<p>Rollup 的 npm 描述是 <strong>Next-generation ES module bundler</strong>，当前版本 <strong>4.70.2</strong>，作者 Rich Harris，MIT 协议。</p>
+<p>它和 esbuild 一样是<strong>内核</strong>，不是整机：输入模块，输出 chunk；没有配置文件约定、dev server 或 HMR。它的价值集中在三点：</p>
+<ol>
+<li><strong>基于 ESM 静态语义的深度 Tree Shaking</strong>——官方说法是 "deep execution path analysis"；</li>
+<li><strong>充分的插件 API</strong>——Vite 的插件体系就是它的直接继承者；</li>
+<li><strong>输出格式自由</strong>——es / cjs / amd / umd / iife / system 都由 finaliser 生成。</li>
+</ol>
+<p>Vite 7 及以前的生产构建交给 Rollup；Vite 8 换成了 Rolldown。但 Rolldown 刻意兼容 Rollup 插件 API，所以理解 Rollup 的契约并不会过期。</p>
+<h2 id="先纠正一个常见印象-rollup-4-已经不用-acorn-了">先纠正一个常见印象：Rollup 4 已经不用 acorn 了</h2>
+<p>直接看 4.70.2 的 <code class="inline">package.json</code>，<code class="inline">dependencies</code> 只有一项：</p>
+<div class="code-block"><div class="code-lang">json</div><pre><code class="language-json">"dependencies": {
+  "@types/estree": "^1.0.11"
+}</code></pre></div>
+<p><code class="inline">acorn</code>、<code class="inline">magic-string</code>、<code class="inline">estree-walker</code> 都在 <code class="inline">devDependencies</code> 里。<code class="inline">acorn</code> 和 <code class="inline">acornInjectPlugin</code> 这两个选项在 Rollup 4 中已被移除——官方迁移文档写得很明确：</p>
+<blockquote>we no longer have the <code class="inline">acorn</code> and <code class="inline">acornInjectPlugin</code> options available. This means, unfortunately, that you can no longer add plugins for unsupported syntax.</blockquote>
+<p>那解析谁来做？看 <code class="inline">src/utils/parseAst.ts</code>，只有几行：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">import { parse, parseAsync } from '../../native';
+import { convertProgram } from './bufferToAst';
+import { getAstBuffer } from './getAstBuffer';
+
+export const parseAst: ParseAst = (input, { allowReturnOutsideFunction = false, jsx = false } = {}) =&gt;
+  convertProgram(getAstBuffer(parse(input, allowReturnOutsideFunction, jsx)));</code></pre></div>
+<p>链路是：<strong>native parser 返回 buffer → <code class="inline">getAstBuffer</code> 解包 → <code class="inline">convertProgram</code> 转成 Rollup 自己的节点对象</strong>。</p>
+<p>"native" 是平台相关的可选依赖 <code class="inline">@rollup/rollup-&lt;platform&gt;</code>（npm 包里列了 27 个目标），不支持的平台可以用 <code class="inline">@rollup/wasm-node</code> 或 <code class="inline">@rollup/browser</code>。官方安全文档也确认：</p>
+<blockquote>Parsing runs in native code, or in WebAssembly for <code class="inline">@rollup/wasm-node</code> and <code class="inline">@rollup/browser</code>.</blockquote>
+<p>这意味着两件事：</p>
+<ul>
+<li><strong>Rollup 4 的 parser 是 Rust 原生的</strong>（迁移文档提到未来恢复 JSX 时说的是 "the SWC parser would support that"），不再是 JS 里的 acorn；</li>
+<li><strong>解析器在 native 层，AST 对象在 JS 层</strong>。后续所有 bind / include / render 逻辑都是 JS 实现，这是它和 Rspack / Rolldown 那种全链路 Rust 的关键区别。</li>
+</ul>
+<p>顺带一个工程细节：native parser 对极端嵌套输入可能直接让操作系统终止进程，没有 JS 异常可捕获。把 Rollup 跑在不可信输入上时，文档要求用一次性进程 / 容器从外部监督，worker thread 不够。</p>
+<h2 id="三个构建阶段">三个构建阶段</h2>
+<p><code class="inline">src/AGENTS.md</code> 第一句就给了全局模型：</p>
+<blockquote>The build is phase-driven (<code class="inline">src/utils/buildPhase.ts</code>): <code class="inline">Graph.build()</code> runs LOAD_AND_PARSE → ANALYSE → GENERATE</blockquote>
+<p><code class="inline">Graph.build()</code> 的代码把三段串起来：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">async build(): Promise&lt;void&gt; {
+  timeStart('generate module graph', 2);
+  await this.generateModuleGraph();          // LOAD_AND_PARSE
+  timeEnd('generate module graph', 2);
+
+  timeStart('sort and bind modules', 2);
+  this.phase = BuildPhase.ANALYSE;
+  this.sortAndBindModules();                 // ANALYSE
+  timeEnd('sort and bind modules', 2);
+
+  timeStart('mark included statements', 2);
+  this.includeStatements();                  // ANALYSE → 标记 tree shaking
+  timeEnd('mark included statements', 2);
+
+  this.phase = BuildPhase.GENERATE;
+}</code></pre></div>
+<p>注意这里的 <code class="inline">GENERATE</code> 是<strong>构建阶段的终点</strong>，表示模块图已经分析完、可以进入输出阶段了；真正生成产物是后面 <code class="inline">bundle.generate()</code> / <code class="inline">bundle.write()</code> 的事。两个阶段由 <code class="inline">rollup()</code> 返回的对象分开：</p>
+<div class="code-block"><pre><code>rollup(inputOptions)
+  → options / buildStart hooks
+  → Graph.build()                       构建阶段
+  → buildEnd hooks
+  → 返回 RollupBuild { generate, write, watchFiles, cache, close }
+
+bundle.generate(outputOptions)
+  → outputOptions / renderStart / renderChunk / generateBundle hooks
+  → OutputBundle                        输出阶段
+
+bundle.write(outputOptions)
+  → 同上 + 写盘 + writeBundle</code></pre></div>
+<p><strong>一份模块图可以对应多份输出</strong>。这是双阶段设计最实在的理由：一次分析，分别产出 cjs、esm、压缩版 iife，而不需要重新解析源码。</p>
+<h2 id="五个核心类">五个核心类</h2>
+<div class="table-wrap"><table><thead><tr><th>类</th><th>文件</th><th>职责</th></tr></thead><tbody><tr><td><code class="inline">Graph</code></td><td><code class="inline">src/Graph.ts</code></td><td>全局状态：模块集合、入口、scope、插件 driver、tree shaking pass 循环</td></tr><tr><td><code class="inline">ModuleLoader</code></td><td><code class="inline">src/ModuleLoader.ts</code></td><td>入口解析、<code class="inline">resolveId</code> / <code class="inline">load</code> / <code class="inline">transform</code>、依赖递归、<code class="inline">moduleParsed</code></td></tr><tr><td><code class="inline">Module</code></td><td><code class="inline">src/Module.ts</code></td><td>单模块状态：源码、AST、MagicString、import/export 描述、included 标记、render</td></tr><tr><td><code class="inline">Bundle</code></td><td><code class="inline">src/Bundle.ts</code></td><td>输出编排：chunk 分配、生成 facade、调用 renderChunks、generateBundle</td></tr><tr><td><code class="inline">Chunk</code></td><td><code class="inline">src/Chunk.ts</code></td><td>输出块：依赖与 import/export 集合、facade、hash 占位符、finaliser</td></tr></tbody></table></div>
+<p>还有两个"配角"其实很关键：</p>
+<ul>
+<li><strong><code class="inline">PluginDriver</code></strong>（<code class="inline">src/utils/PluginDriver.ts</code>）：所有 hook 的调度中心，<code class="inline">hookFirst</code> / <code class="inline">hookSeq</code> / <code class="inline">hookParallel</code> / <code class="inline">hookReduceArg0</code> 决定执行语义；</li>
+<li><strong>AST 节点与变量体系</strong>（<code class="inline">src/ast/nodes/</code>、<code class="inline">src/ast/variables/</code>）：<code class="inline">LocalVariable</code>、<code class="inline">ExternalVariable</code>、<code class="inline">NamespaceVariable</code>、<code class="inline">ExportDefaultVariable</code> 等，是 Tree Shaking 真正的分析对象。</li>
+</ul>
+<p><code class="inline">Module</code> 里有一个很容易忽略的桥梁叫 <code class="inline">astContext</code>。AST 节点不直接引用 <code class="inline">Module</code>，而是通过 <code class="inline">astContext</code> 回调：</p>
+<div class="code-block"><div class="code-lang">ts</div><pre><code class="language-typescript">this.astContext = {
+  addDynamicImport: this.addDynamicImport.bind(this),
+  addExport: this.addExport.bind(this),
+  addImport: this.addImport.bind(this),
+  addImportMeta: this.addImportMeta.bind(this),
+  traceVariable: this.traceVariable.bind(this),
+  includeVariableInModule: this.includeVariableInModule.bind(this),
+  requestTreeshakingPass: () =&gt; { this.graph.needsTreeshakingPass = true; },
+  // ...
+};</code></pre></div>
+<p><code class="inline">src/AGENTS.md</code> 把这条规则写成了硬约束：AST 节点只能通过 <code class="inline">Module.astContext</code> 拿到模块能力，<strong>不许从 <code class="inline">ast/</code> 反向 import 模块内部</strong>。这是整个代码库最重要的分层线。</p>
+<h2 id="插件契约-build-hooks-与-output-hooks">插件契约：Build hooks 与 Output hooks</h2>
+<p>Rollup 插件开发文档把 hook 分成两大类，分类依据是"由哪个 API 触发"。</p>
+<h3 id="build-hooks-rollup-rollup-inputoptions-触发">Build hooks：<code class="inline">rollup.rollup(inputOptions)</code> 触发</h3>
+<div class="table-wrap"><table><thead><tr><th>Hook</th><th>类型</th><th>作用</th></tr></thead><tbody><tr><td><code class="inline">options</code></td><td>async, sequential</td><td>改输入选项，第一个执行</td></tr><tr><td><code class="inline">buildStart</code></td><td>async, parallel</td><td>构建开始</td></tr><tr><td><code class="inline">resolveId</code></td><td>async, first</td><td>自定义模块解析</td></tr><tr><td><code class="inline">resolveDynamicImport</code></td><td>async, first</td><td>自定义动态 import 解析</td></tr><tr><td><code class="inline">load</code></td><td>async, first</td><td>提供模块内容</td></tr><tr><td><code class="inline">shouldTransformCachedModule</code></td><td>async, first</td><td>决定是否放弃缓存重新 transform</td></tr><tr><td><code class="inline">transform</code></td><td>async, sequential</td><td>转换单个模块源码</td></tr><tr><td><code class="inline">moduleParsed</code></td><td>async, parallel</td><td>模块完整解析后</td></tr><tr><td><code class="inline">buildEnd</code></td><td>async, parallel</td><td>构建阶段结束（出错时也执行）</td></tr></tbody></table></div>
+<h3 id="output-hooks-bundle-generate-bundle-write-触发">Output hooks：<code class="inline">bundle.generate()</code> / <code class="inline">bundle.write()</code> 触发</h3>
+<div class="table-wrap"><table><thead><tr><th>Hook</th><th>类型</th><th>作用</th></tr></thead><tbody><tr><td><code class="inline">outputOptions</code></td><td>sync, sequential</td><td>改输出选项，第一个执行</td></tr><tr><td><code class="inline">renderStart</code></td><td>async, parallel</td><td>输出开始</td></tr><tr><td><code class="inline">renderDynamicImport</code> / <code class="inline">resolveFileUrl</code> / <code class="inline">resolveImportMeta</code></td><td>sync, first</td><td>精细控制渲染</td></tr><tr><td><code class="inline">banner</code> / <code class="inline">footer</code> / <code class="inline">intro</code> / <code class="inline">outro</code></td><td>async, sequential</td><td>添加包裹文本</td></tr><tr><td><code class="inline">renderChunk</code></td><td>async, sequential</td><td>转换单个 chunk</td></tr><tr><td><code class="inline">augmentChunkHash</code></td><td>sync, sequential</td><td>干预 chunk hash</td></tr><tr><td><code class="inline">generateBundle</code></td><td>async, sequential</td><td>产物写盘前最后修改机会</td></tr><tr><td><code class="inline">writeBundle</code></td><td>async, parallel</td><td>写盘完成后</td></tr><tr><td><code class="inline">renderError</code></td><td>async, parallel</td><td>输出阶段出错</td></tr><tr><td><code class="inline">closeBundle</code></td><td>async, parallel</td><td>最终清理（CLI 自动触发，JS API 需手动 <code class="inline">close()</code>）</td></tr></tbody></table></div>
+<p>三种执行语义一定要分清：</p>
+<ul>
+<li><strong><code class="inline">first</code></strong>：按插件顺序执行，第一个返回非 <code class="inline">null</code>/<code class="inline">undefined</code> 的插件胜出，<code class="inline">resolveId</code>、<code class="inline">load</code> 属于这类；</li>
+<li><strong><code class="inline">sequential</code></strong>：全部执行，严格按插件顺序，async hook 会等待前一个 resolve；<code class="inline">transform</code>、<code class="inline">renderChunk</code>、<code class="inline">generateBundle</code> 属于这类；</li>
+<li><strong><code class="inline">parallel</code></strong>：按插件顺序<strong>启动</strong>，但 async hook 之间不互相等待；<code class="inline">buildStart</code>、<code class="inline">moduleParsed</code>、<code class="inline">buildEnd</code>、<code class="inline">writeBundle</code> 属于这类。</li>
+</ul>
+<p>Rollup 还支持 hook 的对象形式，把调度策略交给你：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">transform: {
+  order: 'pre',                 // 'pre' | 'post' | 默认按插件顺序
+  sequential: true,             // 仅 parallel hook 可用，强制串行
+  filter: { id: /\.ts$/, code: /foo/ },  // 仅 resolveId / load / transform 可用
+  handler(code, id) { /* ... */ }
+}</code></pre></div>
+<p><code class="inline">PluginDriver</code> 里对应的实现很直接：<code class="inline">getSortedValidatedPlugins()</code> 把插件按 pre / normal / post 分桶再拼起来；<code class="inline">hookParallel()</code> 遇到 <code class="inline">sequential: true</code> 的 hook 时先把已启动的 promise 全部 <code class="inline">await</code>，执行完这个再继续并行。</p>
+<p><strong>output-only 插件</strong>（比如 <code class="inline">@rollup/plugin-terser</code>）只实现输出阶段 hook，可以写在 <code class="inline">output.plugins</code> 里，不会影响模块图分析。这正是双阶段设计的直接收益。</p>
+<h2 id="和-esbuild-放一起看">和 esbuild 放一起看</h2>
+<div class="table-wrap"><table><thead><tr><th>维度</th><th>esbuild</th><th>Rollup 4</th></tr></thead><tbody><tr><td>定位</td><td>内核，bundle + transform + minify</td><td>内核，专注 ESM bundling</td></tr><tr><td>Parser</td><td>自身 Go 实现</td><td>Rust native / WASM，无 acorn 选项</td></tr><tr><td>AST</td><td>自有结构，两遍 parser</td><td>ESTree 风格 buffer → JS 节点对象</td></tr><tr><td>模块图</td><td><code class="inline">ScanBundle</code> 并行 worklist</td><td><code class="inline">Graph</code> + <code class="inline">ModuleLoader</code> 异步递归</td></tr><tr><td>Tree Shaking</td><td>part 级，偏编译优化</td><td>语句 / 变量 / 副作用路径级，多 pass 迭代</td></tr><tr><td>插件</td><td>Go 回调，路径与内容级</td><td>JS hook，build / output 双阶段，生态标准</td></tr><tr><td>并行</td><td>goroutine 主导</td><td>异步 IO 与部分 hook 并行，分析阶段偏串行</td></tr><tr><td>输出格式</td><td>esm / cjs / iife</td><td>es / cjs / amd / umd / iife / system</td></tr></tbody></table></div>
+<p>简单说：<strong>esbuild 用并行和少遍历换速度，Rollup 用细粒度语义分析和插件契约换表达力</strong>。Vite 把两者组合起来用（开发期 esbuild，生产期 Rollup），正是看中这个互补。</p>
+<h2 id="源码地图与阅读顺序">源码地图与阅读顺序</h2>
+<div class="code-block"><pre><code>src/rollup/rollup.ts        rollup()、rollupInternal()、generate / write 入口
+src/Graph.ts                构建阶段总控、includeStatements 多 pass 循环
+src/ModuleLoader.ts         入口解析、resolveId / load / transform、依赖递归
+src/Module.ts               模块状态、AST 生成、import/export 描述、included、render
+src/ast/nodes/              每种语法节点的 bind / hasEffects / include / render
+src/ast/variables/          LocalVariable / NamespaceVariable 等绑定实体
+src/ast/scopes/             ModuleScope / ChildScope / GlobalScope
+src/utils/PluginDriver.ts   五类 hook 的调度实现
+src/utils/chunkAssignment.ts 按 dependent entries 拆 chunk 的算法
+src/Bundle.ts               输出编排、facade、generateBundle
+src/Chunk.ts                chunk import/export、hash 占位符、finaliser 调用
+src/finalisers/             es / cjs / amd / umd / iife / system 输出格式
+src/utils/parseAst.ts       native parser → JS AST 的入口</code></pre></div>
+<p>推荐顺序：<code class="inline">src/AGENTS.md</code>（先把仓库规则读一遍）→ <code class="inline">rollup.ts</code> → <code class="inline">Graph.build</code> → <code class="inline">ModuleLoader.fetchModule</code> → <code class="inline">Module.setSource</code> → <code class="inline">Graph.includeStatements</code> → <code class="inline">chunkAssignment.ts</code> → <code class="inline">Chunk.render</code>。</p>
+<h2 id="边界">边界</h2>
+<p>Rollup 不做开发服务器、不做 HMR、不内置 TS / JSX / CSS 转换（全靠插件），也不做 Rust 全链路优化。下一篇进入源码细节，看它如何用一套"悲观默认 + 多 pass 迭代"的机制把 dead code 删到语句级，以及 chunk 分配里那个用 BigInt 位掩码实现的精巧算法。</p><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · Rollup 双阶段实验室：Hook 时机与 chunk 分配</h2><a class="demo-open" href="../demos/11-rollup-lab.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/11-rollup-lab.html" title="Rollup 双阶段实验室：Hook 时机与 chunk 分配" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <a class="prev" href="../deep-dive/02-esbuild-internals.html">← 02 · esbuild 源码细读：parser、linker 与 printer</a>
+    <a class="next" href="../deep-dive/04-rollup-internals.html">04 · Rollup 源码细读：模块图、Tree Shaking 与 Chunk →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

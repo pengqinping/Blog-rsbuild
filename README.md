@@ -8,9 +8,9 @@
 
 - **构建体系概览**：从源码到产物的链路、内核与整机的分层、模块图与 Tree Shaking、AST 与编译层、插件体系
 - **代表工具横评**：把 Vite、Rsbuild、Webpack、Rollup、esbuild、Rspack、Rolldown、Oxc 放进同一张地图
-- **工具深度解析**：路线为 esbuild（E）→ Rollup（RU）→ Vite（V）→ Rspack / Rsbuild（R / S）→ Oxc（O）→ Rolldown（RD）→ Webpack（W）；每个主题都包含源码架构解析，Oxc 与 Rolldown 会讲到底层 parser、semantic、transformer、minifier 与 codegen。esbuild 篇（E1 / E2）已完成；原有 Rsbuild 入门与源码文章归入本卷，编号 R / S 表示原入门 / 原源码系列
+- **工具深度解析**：路线为 esbuild（E）→ Rollup（RU）→ Vite（V）→ Rspack / Rsbuild（R / S）→ Oxc（O）→ Rolldown（RD）→ Webpack（W）；每个主题都包含源码架构解析，Oxc 与 Rolldown 会讲到底层 parser、semantic、transformer、minifier 与 codegen。esbuild（E1 / E2）与 Rollup（RU1 / RU2）已完成；原有 Rsbuild 入门与源码文章归入本卷，编号 R / S 表示原入门 / 原源码系列
 
-交互 Demo 目前 10 个：esbuild 流水线实验室、构建链路播放器、工具层级定位器、配置实验台、插件实验室、源码地图、Hook 实验台、构建流水线、Vant CLI 实验台、AST 层级探测器。
+交互 Demo 目前 11 个：Rollup 双阶段实验室、esbuild 流水线实验室、构建链路播放器、工具层级定位器、配置实验台、插件实验室、源码地图、Hook 实验台、构建流水线、Vant CLI 实验台、AST 层级探测器。
 
 ## 本地构建
 
