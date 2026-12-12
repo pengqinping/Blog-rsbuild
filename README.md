@@ -6,11 +6,11 @@
 
 ## 内容结构
 
-- **构建体系概览**：从源码到产物的链路、内核与整机的分层、模块图与 Tree Shaking、AST 与编译层、插件体系
-- **代表工具横评**：把 Vite、Rsbuild、Webpack、Rollup、esbuild、Rspack、Rolldown、Oxc 放进同一张地图
-- **工具深度解析**：路线为 esbuild（E）→ Rollup（RU）→ Vite（V）→ Rspack / Rsbuild（R / S）→ Oxc（O）→ Rolldown（RD）→ Webpack（W）；每个主题都包含源码架构解析，Oxc 与 Rolldown 会讲到底层 parser、semantic、transformer、minifier 与 codegen。esbuild（E1 / E2）、Rollup（RU1 / RU2）与 Vite（V1 / V2 / V3）已完成；原有 Rsbuild 入门与源码文章归入本卷，编号 R / S 表示原入门 / 原源码系列
+- **构建体系概览（5 篇）**：从源码到产物的链路、内核与整机的分层、模块图与 Tree Shaking、AST 与编译层、插件体系
+- **代表工具横评（4 篇）**：工具地图、八维评分、Rust 内核三巨头（Rspack/Rolldown/Oxc）、整机对比（Vite 8/Rsbuild 2/Webpack 5）
+- **工具深度解析（27 篇）**：路线为 esbuild（E）→ Rollup（RU）→ Vite（V）→ Rspack / Rsbuild（R / S）→ Oxc（O）→ Rolldown（RD）→ Webpack（W）；每个主题都包含源码架构解析。全部工具已完成：esbuild（E1/E2）、Rollup（RU1/RU2）、Vite（V1–V3）、Oxc（O1/O2，讲透 parser/semantic/transformer/minifier/codegen）、Rolldown（RD1/RD2，讲透 scan/link/generate 三阶段）、Webpack（W1，参照系）；原有 Rsbuild 入门与源码文章归入本卷，编号 R / S 表示原入门 / 原源码系列
 
-交互 Demo 目前 12 个：Vite 工具链实验室、Rollup 双阶段实验室、esbuild 流水线实验室、构建链路播放器、工具层级定位器、配置实验台、插件实验室、源码地图、Hook 实验台、构建流水线、Vant CLI 实验台、AST 层级探测器。
+交互 Demo 目前 16 个：工具地图与八维评分、Oxc 编译流水线、Rolldown 三阶段流水线、Webpack 生命周期时间线、Vite 工具链实验室、Rollup 双阶段实验室、esbuild 流水线实验室、构建链路播放器、工具层级定位器、配置实验台、插件实验室、源码地图、Hook 实验台、构建流水线、Vant CLI 实验台、AST 层级探测器。
 
 ## 本地构建
 

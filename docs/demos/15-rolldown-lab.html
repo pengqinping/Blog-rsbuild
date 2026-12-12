@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Demo · Rolldown 三阶段流水线</title>
+<link rel="stylesheet" href="assets/demo.css">
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+</head>
+<body>
+<div id="app" class="demo-wrap" v-cloak>
+  <div class="demo-head">
+    <span class="demo-tag">工具深挖 · Demo 15</span>
+    <h1>Rolldown 三阶段流水线实验室</h1>
+    <p class="demo-desc">走一遍 scan → link → generate 的调用链，展开 link 阶段的 29 步看顺序约束，并对比 Rollup 与 Rolldown 的分工。教学模拟，依据 Rolldown 1.5.0 源码。</p>
+  </div>
+
+  <div class="panel">
+    <div class="spread">
+      <span class="label">一、三阶段流水线</span>
+      <div class="row">
+        <button class="ghost" @click="resetStage">重置</button>
+        <button @click="nextStage" :disabled="stage >= 2">下一阶段 →</button>
+      </div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <template v-for="(s, i) in stages" :key="s.id">
+        <span class="flow-step" :style="stageStyle(i)">{{ s.name }}</span>
+        <span class="flow-arrow" v-if="i < 2">→</span>
+      </template>
+    </div>
+    <div style="margin-top:12px; background:#f7f8fa; border-radius:8px; padding:12px">
+      <div class="spread">
+        <strong>{{ stageInfo.name }}</strong>
+        <span class="badge green">{{ stageInfo.file }}</span>
+      </div>
+      <p>{{ stageInfo.detail }}</p>
+      <p class="demo-desc"><b>产出：</b>{{ stageInfo.output }}</p>
+    </div>
+    <div class="tip">{{ stageInfo.tip }}</div>
+  </div>
+
+  <div class="panel">
+    <div class="spread">
+      <span class="label">二、LinkStage 的 29 步（点击看作用）</span>
+      <span class="tag-pill">共 {{ linkSteps.length }} 步</span>
+    </div>
+    <div style="margin-top:10px; max-height:230px; overflow:auto; display:flex; flex-wrap:wrap; gap:5px">
+      <span v-for="(s, i) in linkSteps" :key="s.name"
+            :style="linkStepStyle(i)"
+            style="padding:3px 8px; border-radius:6px; cursor:pointer; font-size:12px"
+            @click="activeLink = i">{{ i + 1 }}. {{ s.name }}</span>
+    </div>
+    <div v-if="activeLink >= 0" class="hint" style="margin-top:12px">
+      <b>{{ activeLink + 1 }}. {{ linkSteps[activeLink].name }}</b>（{{ linkSteps[activeLink].group }}）<br>
+      {{ linkSteps[activeLink].desc }}
+    </div>
+    <div class="tip">注意：源码注释明确说明副作用重算必须在 reference_needed_symbols 之前——顺序错了 tree shaking 就错。</div>
+  </div>
+
+  <div class="panel">
+    <div class="spread">
+      <span class="label">三、分工对照：Rollup vs Rolldown</span>
+    </div>
+    <table style="margin-top:10px">
+      <thead><tr><th>概念</th><th>Rollup（JS）</th><th>Rolldown（Rust）</th></tr></thead>
+      <tbody>
+        <tr v-for="r in comparison" :key="r.k">
+          <td>{{ r.k }}</td><td><code>{{ r.rollup }}</code></td><td><code>{{ r.rolldown }}</code></td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="hint" style="margin-top:10px">分工一句话：Rolldown 管「模块之间」（resolve / link / chunk），Oxc 管「模块内部」（parse / semantic / transform / minify / codegen）。</div>
+  </div>
+</div>
+
+<script>
+const { createApp, ref, computed } = Vue
+
+const STAGES = [
+  { id: 'scan', name: 'ScanStage', file: 'scan_stage.rs',
+    detail: '建立模块图。ModuleLoader.fetch_modules() 拉模块，Oxc parser 解析成 AST；HybridIndexVec 支持全量/增量切换，rayon 并行，sourcemap 交给独立 OS 线程。',
+    output: 'ModuleTable + IndexEcmaAst + stmt_infos + SymbolRefDb',
+    tip: 'ScanMode::Partial 是 HMR 增量扫描基础：变更模块从原始 resolution 重新 fetch，不重跑 resolveId。' },
+  { id: 'link', name: 'LinkStage', file: 'link_stage/mod.rs',
+    detail: '链接与分析。29 步固定流水线：模块排序 → 导出形态 → 副作用分析 → import/export 绑定 → 跨模块常量优化 → tree shaking → 依赖修补。',
+    output: 'LinkStageOutput（symbol_db / metas / sorted_modules / ...）',
+    tip: 'dominator 临时引用技巧：tree shaking 期间保护被包装模块，分析完再取消引用。' },
+  { id: 'generate', name: 'GenerateStage', file: 'generate_stage/',
+    detail: '分包与代码生成。code_splitting 分配 chunk，compute_cross_chunk_links 算跨 chunk 引用，order_wrapping 保证执行顺序，最后 Oxc codegen 输出。',
+    output: 'assets + sourcemap（含 HMR / lazy compilation 支持）',
+    tip: '这一阶段有 28 个文件，是三阶段里最复杂的——分包和跨 chunk 引用正是 bundler 最硬的部分。' },
+]
+
+const LINK_STEPS = [
+  { name: 'sort_modules', group: '准备', desc: '对模块排序，为后续分析提供稳定遍历顺序。' },
+  { name: 'mark_tla_before_tree_shaking', group: '准备', desc: '仅 import defer 开启时：tree shaking 前标记 top-level await，避免误删。' },
+  { name: 'determine_module_exports_kind', group: '形态', desc: '判定每个模块的导出形态（ESM / CJS / 默认 / 命名），供绑定与 interop 使用。' },
+  { name: 'determine_safely_merge_cjs_ns', group: '形态', desc: '判断哪些 CJS namespace 能安全合并，减少不必要的 interop 代码。' },
+  { name: 'wrap_modules', group: '形态', desc: '按类型与循环依赖包装模块，返回 deferred ESM targets 与 dominated modules。' },
+  { name: 'generate_lazy_export', group: '形态', desc: '生成 lazy export 符号，支持懒加载与 barrel 优化。' },
+  { name: 'create_deferred_namespaces', group: '形态', desc: '为 wrap 返回的 targets 创建延迟命名空间，需要时才生成完整 namespace。' },
+  { name: 'normalize_dynamic_cjs_star_reexports', group: '形态', desc: '规范化动态 CJS export * 记录，统一后续解析。' },
+  { name: 'determine_side_effects', group: '副作用', desc: '分析模块与语句级副作用——tree shaking 的依据。' },
+  { name: 'bind_imports_and_exports', group: '绑定', desc: '核心链接：把每个 import 绑到对应 export 符号，解析 re-export 链。' },
+  { name: 'create_exports_for_ecma_modules', group: '绑定', desc: '创建 ESM 最终导出符号，填充 dynamic_import_exports_usage_map。' },
+  { name: 'promote_deferred_write_constants', group: '优化', desc: '提升延迟写入常量，使其能参与内联与分支裁剪。' },
+  { name: 'exclude_cyclic_vars_from_inline_const', group: '优化', desc: '排除循环依赖变量，避免常量内联破坏执行顺序。' },
+  { name: 'cross_module_optimization', group: '优化', desc: '跨模块优化，返回不可达的 import expression 节点 ID。' },
+  { name: 'exclude_jsx_element_names_from_inline_const', group: '优化', desc: '排除 JSX 元素名参与内联，避免破坏 JSX 语义。' },
+  { name: 'refine_stmt_side_effects_with_imported_constants', group: '副作用', desc: '用导入常量细化语句副作用判断。' },
+  { name: 'recompute_analyzed_side_effects', group: '副作用', desc: '重算模块级副作用——必须在 reference_needed_symbols 之前。' },
+  { name: 'reference_deferred_completions', group: ' shaking', desc: '仅 import defer 开启时：标记 deferred completion 符号为被引用。' },
+  { name: 'reference_needed_symbols', group: 'shaking', desc: '根据入口、副作用、导出使用标记必须保留的符号——tree shaking 前置。' },
+  { name: 'prune_constant_branches', group: 'shaking', desc: '裁剪恒真/恒假的常量分支。' },
+  { name: 'drop_fetched_lazy_routes', group: 'shaking', desc: '删除已确定不再需要的 lazy route。' },
+  { name: 'reference_tracked_dominators', group: 'shaking', desc: '临时引用 dominator，保护被包装模块不被过早删除。' },
+  { name: 'include_statements', group: 'shaking', desc: '实际 tree shaking：决定哪些语句进入最终产物。' },
+  { name: 'unreference_tracked_dominators', group: 'shaking', desc: '分析结束后取消 dominator 的临时保护引用。' },
+  { name: 'contract_tracked_dependencies', group: 'shaking', desc: '仅 import defer 开启时：收缩 tracked dependencies。' },
+  { name: 'assert_promoted_writers_excluded', group: '校验', desc: '断言被提升的常量写入语句已被正确排除。' },
+  { name: 'check_lazy_barrel_uncertain_bindings', group: '校验', desc: '检查 lazy barrel 优化中的不确定绑定。' },
+  { name: 'mark_lazy_namespace_externals', group: '校验', desc: '标记 lazy namespace externals，用于 interop 处理。' },
+  { name: 'patch_module_dependencies', group: '校验', desc: '最后修正模块依赖图（增删依赖关系）。' },
+]
+
+const COMPARISON = [
+  { k: '模块加载', rollup: 'ModuleLoader.fetchModule()', rolldown: 'fetch_modules()（批量并发）' },
+  { k: '模块图', rollup: 'Graph.modules', rolldown: 'ModuleTable + HybridIndexVec' },
+  { k: 'Tree Shaking', rollup: 'includeStatements() 多 pass', rolldown: 'include_statements() 主 pass + 前置分析' },
+  { k: 'Chunk 分配', rollup: 'getChunkAssignments() BigInt', rolldown: 'code_splitting.rs' },
+  { k: 'AST', rollup: '节点类 + magic-string', rolldown: 'Oxc AST + arena' },
+  { k: '插件', rollup: 'PluginDriver（JS）', rolldown: 'rolldown_plugin（Rust + NAPI）' },
+]
+
+createApp({
+  setup() {
+    const stage = ref(0)
+    const activeLink = ref(0)
+    const stageInfo = computed(() => STAGES[stage.value])
+    const stageStyle = (i) => ({
+      background: i === stage.value ? '#42b883' : i < stage.value ? '#e3f7ed' : '#eef4ff',
+      color: i === stage.value ? '#fff' : i < stage.value ? '#11844a' : '#2f5fa8',
+    })
+    function nextStage() { if (stage.value < 2) stage.value++ }
+    function resetStage() { stage.value = 0 }
+
+    const linkStepStyle = (i) => ({
+      background: i === activeLink.value ? '#2f5fa8' : '#eef4ff',
+      color: i === activeLink.value ? '#fff' : '#2f5fa8',
+    })
+
+    return {
+      stages: STAGES, stage, stageInfo, stageStyle, nextStage, resetStage,
+      linkSteps: LINK_STEPS, activeLink, linkStepStyle, comparison: COMPARISON,
+    }
+  }
+}).mount('#app')
+</script>
+</body>
+</html>

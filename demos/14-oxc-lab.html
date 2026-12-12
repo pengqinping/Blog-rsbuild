@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Demo · Oxc 编译流水线实验室</title>
+<link rel="stylesheet" href="assets/demo.css">
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+</head>
+<body>
+<div id="app" class="demo-wrap" v-cloak>
+  <div class="demo-head">
+    <span class="demo-tag">工具深挖 · Demo 14</span>
+    <h1>Oxc 编译流水线实验室</h1>
+    <p class="demo-desc">分步走一遍 Oxc 从源码到代码的编译链路，每步显示负责的 crate 与产出形态；再切换 transform 看 AST 如何被改写。教学模拟，依据 Oxc 源码结构。</p>
+  </div>
+
+  <div class="panel">
+    <div class="spread">
+      <span class="label">一、编译流水线：分步入场</span>
+      <div class="row">
+        <button class="ghost" @click="reset">重置</button>
+        <button @click="next" :disabled="step >= stages.length - 1">下一步 →</button>
+      </div>
+    </div>
+    <div class="row" style="margin-top:10px; flex-wrap:wrap">
+      <template v-for="(s, i) in stages" :key="s.crate">
+        <span class="flow-step" :style="stepStyle(i)">{{ s.crate }}</span>
+        <span class="flow-arrow" v-if="i < stages.length - 1">→</span>
+      </template>
+    </div>
+    <div style="margin-top:12px; background:#f7f8fa; border-radius:8px; padding:12px">
+      <div class="spread">
+        <strong>{{ current.crate }}</strong>
+        <span class="badge green">{{ current.form }}</span>
+      </div>
+      <p>{{ current.detail }}</p>
+      <p class="demo-desc"><b>源码入口：</b><code>{{ current.src }}</code></p>
+    </div>
+    <div class="tip">{{ currentTip }}</div>
+  </div>
+
+  <div class="panel">
+    <div class="spread">
+      <span class="label">二、AST 形态：arena 与索引化符号表</span>
+    </div>
+    <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:10px">
+      <div style="background:#f7f8fa; border-radius:8px; padding:12px">
+        <strong>Babel 风格（堆对象 + 引用）</strong>
+        <pre style="margin:8px 0; font-size:12px; white-space:pre-wrap">{ // 每个节点是独立 JS 对象
+  type: 'Identifier',
+  name: 'count',
+  _parent: Node,   // 对象互相引用
+  scope: Scope,    // 作用域也是对象
+}</pre>
+        <p class="demo-desc">分配分散、GC 压力大；符号靠对象引用关联。</p>
+      </div>
+      <div style="background:#eef7f0; border-radius:8px; padding:12px">
+        <strong>Oxc 风格（arena + ID 索引）</strong>
+        <pre style="margin:8px 0; font-size:12px; white-space:pre-wrap">// 节点分配在一块 arena 内存
+SymbolId(3) ──► symbols[3]
+ReferenceId(7) ──► refs[7].node_id
+ScopeId(1) ──► scopes[1].bindings</pre>
+        <p class="demo-desc">整块分配/释放；符号查询是 O(1) 数组索引。</p>
+      </div>
+    </div>
+    <div class="tip">这就是 Oxc 性能的结构性来源：数据布局为性能和内存局部性而设计，不是事后优化。</div>
+  </div>
+
+  <div class="panel">
+    <div class="spread">
+      <span class="label">三、Transform 分发：一次遍历，多 transform</span>
+    </div>
+    <p class="demo-desc" style="margin:8px 0">选择一个节点类型，看 traverse 把它按顺序分发给哪些 transform（前缀即优先级）。</p>
+    <div class="row" style="margin-top:6px; flex-wrap:wrap">
+      <button v-for="n in nodes" :key="n.id" :class="node === n.id ? '' : 'ghost'" @click="node = n.id">{{ n.label }}</button>
+    </div>
+    <div class="row" style="margin-top:12px; flex-wrap:wrap">
+      <template v-for="(t, i) in dispatch" :key="t">
+        <span class="tag-pill" :style="pillStyle(i)">{{ t }}</span>
+        <span class="flow-arrow" v-if="i < dispatch.length - 1">→</span>
+      </template>
+    </div>
+    <div class="hint" style="margin-top:12px">{{ nodeHint }}</div>
+    <div class="tip">源码硬约束："all callbacks must run in order" —— 顺序错了语义就错（如装饰器与 class properties）。</div>
+  </div>
+</div>
+
+<script>
+const { createApp, ref, computed } = Vue
+
+const STAGES = [
+  { crate: 'oxc_lexer', form: 'tokens + trivia',
+    detail: '词法分析：把源码切成 token，同时收集注释（trivia）。lexer 与 parser 共享当前 token，同步推进。',
+    src: 'crates/oxc_lexer/', tip: 'token 默认不收集，只有配置 TokensParserConfig 才保留——省内存。' },
+  { crate: 'oxc_parser', form: 'Program (AST)',
+    detail: '单遍语法分析：parse_program() 一次前向扫描产出 AST、ModuleRecord 与 diagnostics。AST 分配到 arena。',
+    src: 'Parser::parse() → parse_program()', tip: '即使有语法错误也返回完整 AST；只有 fatal error 时 program 才为空。' },
+  { crate: 'oxc_semantic', form: 'Scoping + AstNodes',
+    detail: '语义分析：构建作用域、符号、引用表与 parent pointers（可选），ReferenceFlags 标记读/写。',
+    src: 'SemanticBuilder::build()', tip: 'parser 不做语义分析——这是明确的职责分离。符号表用 ID 索引，O(1) 查询。' },
+  { crate: 'oxc_transformer', form: '变换后的 AST',
+    detail: '语法降级：一次 traverse 中把每个节点分发给 TS / JSX / ES 各版本 / RegExp transform，顺序固定。',
+    src: 'build_with_scoping() + traverse_mut_with_ctx()', tip: '不是多个完整 pass，而是单次 walk 分发——缓存局部性更好。' },
+  { crate: 'oxc_minifier', form: '优化后的 AST',
+    detail: '压缩：常量折叠、死代码消除、表达式简化；配合 oxc_mangler 做作用域安全的标识符混淆。',
+    src: 'crates/oxc_minifier/', tip: '基于最新的 Scoping 工作，混淆不会混淆不同作用域的同名变量。' },
+  { crate: 'oxc_codegen', form: '代码 + sourcemap',
+    detail: '代码生成：把 AST 打印成字符串，处理括号/优先级/ASI，同时生成 sourcemap。',
+    src: 'crates/oxc_codegen/', tip: 'Rolldown 用它做最终输出；这也是 Vite 8 生产构建的最后一步。' },
+]
+
+const NODES = [
+  { id: 'expr', label: 'Expression',
+    dispatch: ['Common', 'TypeScript(x0)', 'Plugins', 'ES2022', 'ES2021', 'ES2020', 'ES2018', 'ES2016', 'RegExp(x4)'],
+    hint: '表达式入口分发最多：从通用处理到 TS、插件、各 ES 版本降级，最后 RegExp。exit 阶段只对特定表达式类型做处理，其余走 no-op 快路径。' },
+  { id: 'class', label: 'Class',
+    dispatch: ['record ownership', 'Decorator.enter', 'TypeScript.enter', '…', 'Decorator.exit', 'TypeScript.exit', 'ES2022.exit', 'Decorator.exitClassAtEnd'],
+    hint: 'class 是最典型的顺序依赖：先记录归属 → 装饰器删字段装饰器 → TS 删无初始化字段 → ES2022 降级 class properties → 装饰器插入收尾语句。' },
+  { id: 'program', label: 'Program',
+    dispatch: ['TypeScript.enter', 'Plugins.enter', 'JSX.enter', 'ES2026.enter', '…', 'Decorator.exit', 'JSX.exit', 'TypeScript.exit', 'ES2022.exit', 'Common.exit'],
+    hint: 'Program 级 hook 在 enter 和 exit 各分发一次。JSX pragma 在 build_with_scoping 里先从首条语句前的注释解析出来。' },
+  { id: 'jsx', label: 'JSXOpeningElement',
+    dispatch: ['TypeScript.enter', 'JSX.enter'],
+    hint: 'JSX 元素由 TypeScript 与 JSX 两个 transform 接力处理；JSX 元素名则由 Common 统一处理。' },
+]
+
+createApp({
+  setup() {
+    const stages = STAGES
+    const nodes = NODES
+    const step = ref(0)
+    const node = ref('expr')
+    const current = computed(() => stages[step.value])
+    const stepStyle = (i) => ({
+      background: i === step.value ? '#42b883' : i < step.value ? '#e3f7ed' : '#eef4ff',
+      color: i === step.value ? '#fff' : i < step.value ? '#11844a' : '#2f5fa8',
+    })
+    const currentTip = computed(() => current.value.tip)
+    function next() { if (step.value < stages.length - 1) step.value++ }
+    function reset() { step.value = 0 }
+
+    const dispatch = computed(() => nodes.find(n => n.id === node.value).dispatch)
+    const nodeHint = computed(() => nodes.find(n => n.id === node.value).hint)
+    const pillStyle = (i) => ({
+      background: i % 2 === 0 ? '#eef4ff' : '#f3ebff',
+      color: i % 2 === 0 ? '#2f5fa8' : '#6b3fa0',
+    })
+
+    return { stages, nodes, step, node, current, stepStyle, currentTip, next, reset, dispatch, nodeHint, pillStyle }
+  }
+}).mount('#app')
+</script>
+</body>
+</html>

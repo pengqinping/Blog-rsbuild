@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Demo · Webpack 生命周期时间线</title>
+<link rel="stylesheet" href="assets/demo.css">
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+</head>
+<body>
+<div id="app" class="demo-wrap" v-cloak>
+  <div class="demo-head">
+    <span class="demo-tag">工具深挖 · Demo 16</span>
+    <h1>Webpack 生命周期时间线</h1>
+    <p class="demo-desc">分步播放 Webpack 的 run → compile → emit 全流程，切换 hook 类型看插件如何介入，并与 Rolldown 三阶段对照。教学模拟，依据 Webpack 5.113.0 源码。</p>
+  </div>
+
+  <div class="panel">
+    <div class="spread">
+      <span class="label">一、生命周期：分步入场</span>
+      <div class="row">
+        <button class="ghost" @click="reset">重置</button>
+        <button @click="next" :disabled="step >= hooks.length - 1">下一步 →</button>
+        <button @click="step = hooks.length - 1" :disabled="step >= hooks.length - 1">跳到结束</button>
+      </div>
+    </div>
+    <div class="log" style="margin-top:10px; max-height:210px; overflow:auto" v-html="timeline"></div>
+    <div style="margin-top:12px; background:#f7f8fa; border-radius:8px; padding:12px">
+      <div class="spread">
+        <strong>{{ current.name }}</strong>
+        <span class="badge" :class="typeClass(current.type)">{{ current.type }}</span>
+      </div>
+      <p>{{ current.detail }}</p>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="spread">
+      <span class="label">二、Tapable hook 类型：插件怎么介入</span>
+    </div>
+    <div class="row" style="margin-top:10px; flex-wrap:wrap">
+      <button v-for="t in types" :key="t.name" :class="type === t.name ? '' : 'ghost'" @click="type = t.name">{{ t.name }}</button>
+    </div>
+    <div v-if="typeInfo" style="margin-top:12px; background:#f7f8fa; border-radius:8px; padding:12px">
+      <p>{{ typeInfo.desc }}</p>
+      <p class="demo-desc"><b>典型 hook：</b><code>{{ typeInfo.examples }}</code></p>
+      <p class="demo-desc"><b>插件写法：</b><code>{{ typeInfo.code }}</code></p>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="spread">
+      <span class="label">三、与 Rolldown 三阶段对照</span>
+    </div>
+    <table style="margin-top:10px">
+      <thead><tr><th>Webpack</th><th>Rolldown</th><th>职责</th></tr></thead>
+      <tbody>
+        <tr v-for="r in mapping" :key="r.w">
+          <td><code>{{ r.w }}</code></td><td><code>{{ r.rd }}</code></td><td>{{ r.desc }}</td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="tip">核心洞察：make ≈ ScanStage（建模块图），seal ≈ LinkStage + GenerateStage（绑定/优化/分包）。术语不同，抽象相通。</div>
+  </div>
+</div>
+
+<script>
+const { createApp, ref, computed } = Vue
+
+const HOOKS = [
+  { name: 'beforeRun', type: 'AsyncSeriesHook', phase: '启动', detail: '构建开始前，插件可做准备或异步初始化。' },
+  { name: 'run', type: 'AsyncSeriesHook', phase: '启动', detail: '正式进入构建， Compiler 的 running 标志已置位。' },
+  { name: 'readRecords', type: '内部', phase: '启动', detail: '读取 records（若配置了 recordsInputPath）。' },
+  { name: 'beforeCompile', type: 'AsyncSeriesHook', phase: '编译', detail: '编译参数创建后触发，插件最后调整机会。' },
+  { name: 'compile', type: 'SyncHook', phase: '编译', detail: '通知型 hook，标志编译开始。' },
+  { name: 'thisCompilation', type: 'SyncHook', phase: '编译', detail: '只给当前 compiler 自己插件用的 compilation 通知。' },
+  { name: 'compilation', type: 'SyncHook', phase: '编译', detail: '所有 compiler（含 child）插件都能用的 compilation 通知。' },
+  { name: 'make', type: 'AsyncParallelHook', phase: '编译', detail: '从 entry 递归解析依赖，构建模块图。核心阶段之一。' },
+  { name: 'finishMake', type: 'AsyncSeriesHook', phase: '编译', detail: 'make 完成后的收尾 hook。' },
+  { name: 'compilation.finish', type: '内部', phase: '编译', detail: '冻结模块前的收尾处理。' },
+  { name: 'compilation.seal', type: '内部', phase: '编译', detail: 'Tree Shaking、chunk 拆分、代码生成。核心阶段之二。' },
+  { name: 'afterCompile', type: 'AsyncSeriesHook', phase: '编译', detail: '编译产物就绪，尚未写盘。' },
+  { name: 'shouldEmit', type: 'SyncBailHook', phase: '输出', detail: '决策型：任一插件返回 false 就跳过写盘。' },
+  { name: 'emit', type: 'AsyncSeriesHook', phase: '输出', detail: '写盘前最后修改 assets 的机会。' },
+  { name: 'assetEmitted', type: 'AsyncSeriesHook', phase: '输出', detail: '每个 asset 写盘后触发，可拿到内容与路径。' },
+  { name: 'afterEmit', type: 'AsyncSeriesHook', phase: '输出', detail: '所有 asset 写盘完成。' },
+  { name: 'done', type: 'AsyncSeriesHook', phase: '结束', detail: '构建完成，拿到 Stats。needAdditionalPass 可要求再来一轮。' },
+  { name: 'afterDone', type: 'SyncHook', phase: '结束', detail: '最终收尾，缓存进入 idle。' },
+]
+
+const TYPES = [
+  { name: 'SyncHook', desc: '同步顺序执行所有 tap，不关心返回值。用于通知型事件。', examples: 'compile / afterDone / environment', code: "compiler.hooks.compile.tap('P', () => {})" },
+  { name: 'SyncBailHook', desc: '同步执行，任一 tap 返回非 undefined 就立即停止并返回值。用于决策。', examples: 'shouldEmit / entryOption', code: "compiler.hooks.shouldEmit.tap('P', () => false)" },
+  { name: 'AsyncSeriesHook', desc: '异步串行执行，每个 tap 完成后才进入下一个。用于需等待的阶段。', examples: 'beforeRun / emit / done', code: "compiler.hooks.emit.tapAsync('P', (c, cb) => cb())" },
+  { name: 'AsyncParallelHook', desc: '异步并行执行所有 tap。用于可并行的任务。', examples: 'make', code: "compiler.hooks.make.tapPromise('P', async c => {})" },
+]
+
+const MAPPING = [
+  { w: 'make', rd: 'ScanStage', desc: '建模块图：解析依赖、生成 AST' },
+  { w: 'seal（前半）', rd: 'LinkStage', desc: '绑定符号、副作用分析、tree shaking' },
+  { w: 'seal（后半）', rd: 'GenerateStage', desc: '分包、跨 chunk 链接、代码生成' },
+  { w: 'emitAssets', rd: 'render_chunk_to_assets', desc: '输出 asset 与 sourcemap' },
+  { w: 'Tapable hooks', rd: 'rolldown_plugin hooks', desc: '插件扩展机制' },
+]
+
+createApp({
+  setup() {
+    const hooks = HOOKS
+    const types = TYPES
+    const step = ref(0)
+    const type = ref('AsyncSeriesHook')
+    const current = computed(() => hooks[step.value])
+    const typeInfo = computed(() => types.find(t => t.name === type.value))
+    const timeline = computed(() => hooks.slice(0, step.value + 1).map((h, i) => {
+      const last = i === step.value
+      const color = last ? '#11844a' : '#888'
+      return `<span style="color:${color}">${last ? '▶' : '✓'} ${h.name} <span style="opacity:.7">(${h.phase})</span></span>`
+    }).join('<br>'))
+    const typeClass = (t) => {
+      if (t === 'SyncBailHook') return 'red'
+      if (t === 'AsyncParallelHook') return 'green'
+      if (t === '内部') return ''
+      return 'blue'
+    }
+    function next() { if (step.value < hooks.length - 1) step.value++ }
+    function reset() { step.value = 0 }
+
+    return { hooks, types, step, type, current, typeInfo, timeline, typeClass, next, reset, mapping: MAPPING }
+  }
+}).mount('#app')
+</script>
+</body>
+</html>

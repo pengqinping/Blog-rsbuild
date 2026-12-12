@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="Vite 8 最大的变化是把过去 esbuild + Rollup 两套内核合并成 Rolldown。本文以 Rolldown 1.5.0 为准，从 package.json 与 crates 结构切入，讲清它的定位（兼容 Rollup API）、三阶段架构（scan / link / generate）、与 Oxc 的上下游关系、以及为什么这是 Vite 的自然演进而不是推倒重来。下一篇逐阶段钻进真实源码。">
+<title>10 · Rolldown 架构总览：Vite 8 的统一内核 · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / 10 · Rolldown 架构总览：Vite 8 的统一内核</div>
+  <div class="article-head">
+    <span class="badge dark">源码</span>
+    <h1>10 · Rolldown 架构总览：Vite 8 的统一内核</h1>
+    <p class="digest">Vite 8 最大的变化是把过去 esbuild + Rollup 两套内核合并成 Rolldown。本文以 Rolldown 1.5.0 为准，从 package.json 与 crates 结构切入，讲清它的定位（兼容 Rollup API）、三阶段架构（scan / link / generate）、与 Oxc 的上下游关系、以及为什么这是 Vite 的自然演进而不是推倒重来。下一篇逐阶段钻进真实源码。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#定位-rust-写的-rollup-兼容内核">定位：Rust 写的 Rollup 兼容内核</a><a href="#版本与依赖事实">版本与依赖事实</a><a href="#crates-结构">crates 结构</a><a href="#三阶段架构">三阶段架构</a><a href="#阶段一-scanstage-扫描与解析">阶段一：ScanStage —— 扫描与解析</a><a href="#阶段二-linkstage-链接与分析">阶段二：LinkStage —— 链接与分析</a><a href="#阶段三-generatestage-分包与代码生成">阶段三：GenerateStage —— 分包与代码生成</a><a href="#与-oxc-的上下游关系">与 Oxc 的上下游关系</a><a href="#与-rollup-的关系">与 Rollup 的关系</a><a href="#为什么这是-vite-的自然演进">为什么这是 Vite 的自然演进</a><a href="#版本依据">版本依据</a><a href="#下一篇">下一篇</a></aside>
+    <article class="markdown"><h1 id="10-rolldown-架构总览-vite-8-的统一内核">10 · Rolldown 架构总览：Vite 8 的统一内核</h1>
+<h2 id="定位-rust-写的-rollup-兼容内核">定位：Rust 写的 Rollup 兼容内核</h2>
+<p>npm 上 <code class="inline">rolldown</code> 的描述是：</p>
+<blockquote>Fast JavaScript/TypeScript bundler in Rust with Rollup-compatible API.</blockquote>
+<p>两个关键词：</p>
+<ul>
+<li><strong>in Rust</strong> —— 性能来源。</li>
+<li><strong>Rollup-compatible API</strong> —— 生态来源。第二点才是它能成为 Vite 内核的根本原因。</li>
+</ul>
+<p>回到 Vite 的历史：Vite 7 及以前，开发期用 esbuild 预构建依赖，生产期用 Rollup 打包。Vite 的插件系统建立在 Rollup 的 hook 契约上（build hooks / output hooks）。这意味着要换内核，<strong>兼容 Rollup API 是最省事的路径</strong>——插件几乎不用改。</p>
+<p>于是有了这条清晰的演进链：</p>
+<div class="code-block"><pre><code>Vite 7  =  esbuild（dev） + Rollup（build）  —— 两套内核、两套转换
+Vite 8  =  Rolldown（dev + build） + Oxc（转换）  —— 一套内核、一套工具链</code></pre></div>
+<h2 id="版本与依赖事实">版本与依赖事实</h2>
+<p>以 npm 当前版本 <strong>1.5.0</strong> 为准：</p>
+<div class="code-block"><div class="code-lang">json</div><pre><code class="language-json">{
+  "version": "1.5.0",
+  "dependencies": {
+    "@oxc-project/types": "=0.162.0",
+    "@rolldown/pluginutils": "^1.0.0"
+  }
+}</code></pre></div>
+<p>关键的运行时依赖极少，而平台原生包（<code class="inline">@rolldown/binding-*</code>）作为 optionalDependencies 提供——macOS、Linux、Windows、Android 乃至 wasm32-wasi 全覆盖。Node 要求 <code class="inline">^20.19.0 || &gt;=22.12.0</code>。</p>
+<p>值得注意：<code class="inline">@oxc-project/types = 0.162.0</code> 与 Oxc parser 的版本完全对齐——这印证了 Rolldown 与 Oxc 是紧密绑定的上下游。</p>
+<h2 id="crates-结构">crates 结构</h2>
+<p>Rolldown 仓库的 <code class="inline">crates/</code> 有 50 个目录，但主线集中在几个：</p>
+<div class="table-wrap"><table><thead><tr><th>crate</th><th>职责</th></tr></thead><tbody><tr><td><code class="inline">rolldown</code></td><td>bundler 主线（scan / link / generate 三阶段）</td></tr><tr><td><code class="inline">rolldown_common</code></td><td>共享数据结构（Module、SymbolRefDb、ModuleTable 等）</td></tr><tr><td><code class="inline">rolldown_ecmascript</code></td><td>ECMAScript AST 封装（EcmaAst）</td></tr><tr><td><code class="inline">rolldown_plugin</code></td><td>插件系统</td></tr><tr><td><code class="inline">rolldown_resolver</code></td><td>模块解析</td></tr><tr><td><code class="inline">rolldown_binding</code></td><td>NAPI 绑定（JS API）</td></tr><tr><td><code class="inline">rolldown_plugin_vite_*</code></td><td>一系列 Vite 专用插件</td></tr><tr><td><code class="inline">rolldown_persistent_cache</code> 等</td><td>缓存、watcher、devtools</td></tr></tbody></table></div>
+<p>那一长串 <code class="inline">rolldown_plugin_vite_*</code> 很能说明问题——vite_alias、vite_resolve、vite_transform、vite_json、vite_manifest、vite_import_glob、vite_dynamic_import_vars……<strong>Vite 的需求被做成了 Rolldown 的一等公民</strong>。这也是它区别于通用 bundler 的地方。</p>
+<h2 id="三阶段架构">三阶段架构</h2>
+<p><code class="inline">crates/rolldown/src/stages/</code> 目录下清清楚楚是三个单元：</p>
+<div class="code-block"><pre><code>scan_stage.rs      →  link_stage/      →  generate_stage/
+扫描：解析成模块图     链接：绑定符号、tree shaking   生成：分包、跨 chunk、渲染</code></pre></div>
+<h3 id="阶段一-scanstage-扫描与解析">阶段一：ScanStage —— 扫描与解析</h3>
+<p><code class="inline">ScanStage</code> 持有 options、plugin_driver、fs、resolver、persistent_cache。核心方法：</p>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">pub async fn scan(
+    &amp;self,
+    mode: ScanMode,
+    cache: &amp;mut ScanStageCache,
+    scan_warnings_mode: ScanWarningsMode,
+) -&gt; BuildResult&lt;ScanStageOutput&gt;</code></pre></div>
+<p>它做几件事：</p>
+<ol>
+<li>创建 <code class="inline">ModuleLoader</code>，调用 <code class="inline">fetch_modules(fetch_mode)</code> 拉取并解析所有模块。</li>
+<li>用 <code class="inline">HybridIndexVec</code> 存模块表——可在 <code class="inline">IndexVec</code> 与 <code class="inline">Map</code> 之间切换，为增量场景服务。</li>
+<li>用 rayon 并行处理（<code class="inline">par_iter()</code>），AST 克隆用 <code class="inline">clone_with_another_arena</code>。</li>
+<li>专门的 sourcemap 生成线程：通过 mpsc channel 把 sourcemap 生成放到 OS 线程，避免阻塞执行器。</li>
+</ol>
+<p>最值得关注的是 <strong><code class="inline">ScanMode::Partial(changed_ids)</code></strong> —— 这是 HMR 增量扫描的基础。changed 模块从它原本的 resolution 重新 fetch，不重跑 <code class="inline">resolveId</code>（因为 resolveId 接收的是 specifier 而非 resolved id，对 id 再解析可能解析到别的模块）。删除的模块则 fetch 它的 importers，让还在引用它的模块报出错误。</p>
+<h3 id="阶段二-linkstage-链接与分析">阶段二：LinkStage —— 链接与分析</h3>
+<p><code class="inline">LinkStage::link()</code> 是一个 29 步的固定流水线。可以归成六组：</p>
+<ol>
+<li><strong>准备</strong>：<code class="inline">sort_modules</code></li>
+<li><strong>形态与包装</strong>：<code class="inline">determine_module_exports_kind</code>、<code class="inline">determine_safely_merge_cjs_ns</code>、<code class="inline">wrap_modules</code></li>
+<li><strong>副作用与绑定</strong>：<code class="inline">determine_side_effects</code>、<code class="inline">bind_imports_and_exports</code>、<code class="inline">create_exports_for_ecma_modules</code></li>
+<li><strong>跨模块优化</strong>：常量提升、循环变量排除、<code class="inline">cross_module_optimization</code>、常量分支裁剪</li>
+<li><strong>Tree shaking</strong>：<code class="inline">reference_needed_symbols</code> → <code class="inline">include_statements</code>（中间用 dominator 临时引用保护）</li>
+<li><strong>校验与修补</strong>：<code class="inline">patch_module_dependencies</code></li>
+</ol>
+<p>其中 <code class="inline">cross_module_optimization()</code> 做了常量内联与分支裁剪——这是 Rolldown 相对 Rollup 更强的一层优化。</p>
+<h3 id="阶段三-generatestage-分包与代码生成">阶段三：GenerateStage —— 分包与代码生成</h3>
+<p><code class="inline">generate_stage/</code> 有 28 个文件，是三阶段里最复杂的：</p>
+<div class="table-wrap"><table><thead><tr><th>文件</th><th>大小</th><th>职责</th></tr></thead><tbody><tr><td><code class="inline">code_splitting.rs</code></td><td>82KB</td><td>chunk 分配</td></tr><tr><td><code class="inline">compute_cross_chunk_links.rs</code></td><td>168KB</td><td>跨 chunk 引用</td></tr><tr><td><code class="inline">order_wrapping.rs</code></td><td>83KB</td><td>执行顺序与包装</td></tr><tr><td><code class="inline">chunk_optimizer.rs</code></td><td>105KB</td><td>chunk 优化</td></tr><tr><td><code class="inline">render_chunk_to_assets.rs</code></td><td>15KB</td><td>渲染成产物</td></tr></tbody></table></div>
+<p>还内置了 HMR（<code class="inline">hmr/</code>）、懒编译、import defer 等实验特性，明显是为 Vite 的 dev 场景服务。</p>
+<h2 id="与-oxc-的上下游关系">与 Oxc 的上下游关系</h2>
+<p>一句话分工：</p>
+<div class="code-block"><pre><code>Rolldown 负责「模块之间」：resolve / link / chunk / 跨模块优化
+Oxc     负责「模块内部」：parse / semantic / transform / minify / codegen</code></pre></div>
+<p>Rolldown 的 scan stage 用 Oxc parser 得到 AST，link stage 的副作用分析与 tree shaking 依赖 AST 和符号信息，generate stage 用 Oxc minifier + codegen 输出。这个分工让两者各自专注，也解释了为什么 Vite 8 要同时推这两个项目。</p>
+<h2 id="与-rollup-的关系">与 Rollup 的关系</h2>
+<p>Rolldown 不是 Rollup 的 fork，而是<strong>重新实现</strong>：</p>
+<ul>
+<li><strong>相同</strong>：API 兼容（rollup() / output / 插件 hook）、语义兼容（Tree Shaking 行为、chunk 生成）</li>
+<li><strong>不同</strong>：Rust 实现、三阶段架构更清晰、内置跨模块常量优化、原生支持增量扫描与 HMR</li>
+<li><strong>融合</strong>：Rollup 4 自己也换了 Rust parser（但仍是独立演进路线）</li>
+</ul>
+<p>对应用开发者来说，最实际的影响是：<strong>Vite 的 Rollup 风格插件大多能继续用</strong>，但依赖 Rollup 内部行为的插件需要验证。</p>
+<h2 id="为什么这是-vite-的自然演进">为什么这是 Vite 的自然演进</h2>
+<p>换内核有两条路：兼容 Webpack 或兼容 Rollup。Vite 选后者，原因是：</p>
+<ol>
+<li><strong>插件体系延续</strong>：Vite 插件基于 Rollup hook，Rolldown 兼容这些 hook，迁移成本最低。</li>
+<li><strong>配置兼容层</strong>：<code class="inline">nativeConfigCompat.ts</code> 把 <code class="inline">build.rollupOptions</code> 转成 <code class="inline">rolldownOptions</code>，大部分项目无感。</li>
+<li><strong>dev 也能用</strong>：Rolldown 从设计上支持增量扫描（<code class="inline">ScanMode::Partial</code>）与 Vite HMR，不像通用 bundler 那样只管生产。</li>
+<li><strong>收益明确</strong>：官方给出的构建提速是 10–30 倍，同时内存更省。</li>
+</ol>
+<h2 id="版本依据">版本依据</h2>
+<ul>
+<li>Rolldown <strong>1.5.0</strong></li>
+<li>Oxc types <strong>0.162.0</strong>（强绑定）</li>
+<li>源码：<code class="inline">crates/rolldown/src/stages/{scan_stage.rs, link_stage/mod.rs, generate_stage/}</code></li>
+</ul>
+<h2 id="下一篇">下一篇</h2>
+<ul>
+<li><strong>RD1 · Rolldown 架构总览</strong>（本文）</li>
+<li><strong>RD2 · Rolldown 源码细读</strong>：scan / link / generate 三阶段的真实调用链、HybridIndexVec 与 29 步 link 流水线、跨 chunk 引用与代码生成</li>
+</ul><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · Rolldown 三阶段流水线：scan / link / generate</h2><a class="demo-open" href="../demos/15-rolldown-lab.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/15-rolldown-lab.html" title="Rolldown 三阶段流水线：scan / link / generate" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <a class="prev" href="../deep-dive/09-oxc-internals.html">← 09 · Oxc 源码细读：parser、semantic、transformer 与 minifier</a>
+    <a class="next" href="../deep-dive/11-rolldown-internals.html">11 · Rolldown 源码细读：scan、link 与 generate 三阶段 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

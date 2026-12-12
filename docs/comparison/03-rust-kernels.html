@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="2026 年前端构建的性能跃迁，本质是内核层的 Rust 化。但 Rspack、Rolldown、Oxc 并不是「三个做同一件事的 Rust 工具」：一个兼容 Webpack、一个兼容 Rollup、一个只做编译层。本文基于三个仓库的真实源码目录与关键文件，讲清各自的架构重心、兼容策略与性能来源，并回答一个关键问题——为什么 Vite 8 选择 Rolldown 而不是 Rspack。">
+<title>03 · Rust 内核三巨头：Rspack、Rolldown、Oxc · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../comparison/index.html">代表工具横评</a> / 03 · Rust 内核三巨头：Rspack、Rolldown、Oxc</div>
+  <div class="article-head">
+    <span class="badge green">对比</span>
+    <h1>03 · Rust 内核三巨头：Rspack、Rolldown、Oxc</h1>
+    <p class="digest">2026 年前端构建的性能跃迁，本质是内核层的 Rust 化。但 Rspack、Rolldown、Oxc 并不是「三个做同一件事的 Rust 工具」：一个兼容 Webpack、一个兼容 Rollup、一个只做编译层。本文基于三个仓库的真实源码目录与关键文件，讲清各自的架构重心、兼容策略与性能来源，并回答一个关键问题——为什么 Vite 8 选择 Rolldown 而不是 Rspack。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#先把三者放在正确的层">先把三者放在正确的层</a><a href="#rspack-兼容-webpack-的-rust-内核">Rspack：兼容 Webpack 的 Rust 内核</a><a href="#架构重心">架构重心</a><a href="#为什么兼容是最大难点">为什么兼容是最大难点</a><a href="#与-rsbuild-的关系">与 Rsbuild 的关系</a><a href="#rolldown-兼容-rollup-的-rust-内核">Rolldown：兼容 Rollup 的 Rust 内核</a><a href="#三阶段架构">三阶段架构</a><a href="#为什么-vite-8-选-rolldown-而不是-rspack">为什么 Vite 8 选 Rolldown 而不是 Rspack</a><a href="#oxc-编译层的-rust-工具箱">Oxc：编译层的 Rust 工具箱</a><a href="#crate-结构">crate 结构</a><a href="#parser-单遍-arena">parser：单遍 + arena</a><a href="#semantic-索引化的符号表">semantic：索引化的符号表</a><a href="#transformer-一次遍历-多-transform-分发">transformer：一次遍历，多 transform 分发</a><a href="#三者对比表">三者对比表</a><a href="#一句话总结">一句话总结</a><a href="#本卷文章">本卷文章</a></aside>
+    <article class="markdown"><h1 id="03-rust-内核三巨头-rspack-rolldown-oxc">03 · Rust 内核三巨头：Rspack、Rolldown、Oxc</h1>
+<h2 id="先把三者放在正确的层">先把三者放在正确的层</h2>
+<p>这是最容易被搞混的一点：</p>
+<div class="table-wrap"><table><thead><tr><th>项目</th><th>层级</th><th>兼容目标</th><th>维护方</th><th>当前版本</th></tr></thead><tbody><tr><td><strong>Rspack</strong></td><td>bundler 内核</td><td>Webpack</td><td>字节 web-infra-dev</td><td>~1.x（Rsbuild 依赖 ~2.3.7 线）</td></tr><tr><td><strong>Rolldown</strong></td><td>bundler 内核</td><td>Rollup</td><td>VoidZero</td><td><strong>1.5.0</strong></td></tr><tr><td><strong>Oxc</strong></td><td>编译层工具集</td><td>Babel/SWC 能力</td><td>VoidZero</td><td><strong>0.162.0</strong>（parser）</td></tr></tbody></table></div>
+<p>Rspack 和 Rolldown 是<strong>同层竞争者</strong>（都是 bundler），Oxc 是它们的下游依赖或独立编译工具，<strong>不在同一层</strong>。实际上 Rolldown 直接用 Oxc 做 parser / transformer / minifier——两者是上下游，不是竞品。</p>
+<h2 id="rspack-兼容-webpack-的-rust-内核">Rspack：兼容 Webpack 的 Rust 内核</h2>
+<h3 id="架构重心">架构重心</h3>
+<p>Rspack 的核心目标是<strong>让 Webpack 项目几乎不改配置就能获得 Rust 级性能</strong>。这决定了它的架构必须围绕「Webpack 语义兼容」展开：</p>
+<ul>
+<li>兼容 Webpack 的 loader / plugin API</li>
+<li>兼容 Webpack 的配置结构（entry / output / module.rules / resolve 等）</li>
+<li>兼容 Webpack 的 chunk graph、runtime 语义</li>
+<li>用 Rust 重写编译核心，用 NAPI 暴露给 JS 插件生态</li>
+</ul>
+<h3 id="为什么兼容是最大难点">为什么兼容是最大难点</h3>
+<p>Webpack 的灵活性来自它的 Tapable hook 系统和 JS 插件可以任意修改内部状态。Rust 是静态类型、所有权模型，要让 JS 插件在运行时干预 Rust 内部流程，需要大量桥接设计。这是 Rspack 架构里最重的部分，也是它区别于纯 Rust 内核（如 esbuild）的地方。</p>
+<h3 id="与-rsbuild-的关系">与 Rsbuild 的关系</h3>
+<p>Rsbuild 站在 Rspack 之上，负责：配置归一化、环境（environment）模型、插件系统、dev server、HTML 处理。Rspack 只负责把这些配置变成真正的编译与打包。可以这样理解：</p>
+<div class="code-block"><pre><code>Rsbuild（整机）：配置、插件、dev server、多环境
+        ↓ 生成 Rspack 配置
+Rspack（内核）：编译、打包、chunk 生成
+        ↓ 调用内置 SWC
+SWC（编译层）：TS/JSX 转换</code></pre></div>
+<p>Rspack 2.3 已接入 <strong>SWC Next parser</strong>，使用扁平化的 ESTree 风格 AST。这也是它与 Rolldown（用 Oxc）在编译层上的分野。</p>
+<h2 id="rolldown-兼容-rollup-的-rust-内核">Rolldown：兼容 Rollup 的 Rust 内核</h2>
+<h3 id="三阶段架构">三阶段架构</h3>
+<p>Rolldown 的主线源码在 <code class="inline">crates/rolldown/src/stages/</code>，清楚地分成三段：</p>
+<div class="code-block"><pre><code>scan_stage.rs  →  link_stage/  →  generate_stage/
+  扫描与解析        链接与分析         代码生成</code></pre></div>
+<p><strong>1. ScanStage（扫描阶段）</strong></p>
+<p>核心结构 <code class="inline">ScanStage</code> 持有 options、plugin_driver、fs、resolver、persistent_cache。它的 <code class="inline">scan()</code> 方法：</p>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">pub async fn scan(
+    &amp;self,
+    mode: ScanMode,
+    cache: &amp;mut ScanStageCache,
+    scan_warnings_mode: ScanWarningsMode,
+) -&gt; BuildResult&lt;ScanStageOutput&gt;</code></pre></div>
+<p>关键点：</p>
+<ul>
+<li>创建 <code class="inline">ModuleLoader</code> 调用 <code class="inline">fetch_modules(fetch_mode)</code> 拉取模块</li>
+<li>用 <code class="inline">HybridIndexVec</code> 存模块表（可在 IndexVec 与 Map 间切换，为增量/HMR 服务）</li>
+<li>用 rayon 的 <code class="inline">par_iter()</code> 并行处理 AST</li>
+<li>独立的 sourcemap 生成线程：通过 mpsc channel 把 sourcemap 生成放到 OS 线程，避免阻塞 JS 侧执行器</li>
+<li>支持 <code class="inline">ScanMode::Partial(changed_ids)</code>  —— 这是 HMR 增量扫描的基础</li>
+</ul>
+<p><strong>2. LinkStage（链接阶段）</strong></p>
+<p><code class="inline">LinkStage::link()</code> 是一个 29 步的固定流水线，顺序极其讲究：</p>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">pub fn link(mut self) -&gt; (LinkStageOutput, IndexEcmaAst, UsedSymbolRefsBuilder) {
+    self.sort_modules();
+    self.determine_module_exports_kind();
+    self.determine_safely_merge_cjs_ns();
+    let (deferred_esm_targets, dominated_modules) = self.wrap_modules();
+    // ...
+    self.determine_side_effects();
+    self.bind_imports_and_exports();
+    self.create_exports_for_ecma_modules();
+    // ...
+    let unreachable = self.cross_module_optimization();
+    self.reference_needed_symbols();
+    self.prune_constant_branches();
+    let dominator_refs = self.reference_tracked_dominators(&amp;dominated_modules);
+    self.include_statements(&amp;unreachable);   // tree shaking
+    self.unreference_tracked_dominators(dominator_refs);
+    self.patch_module_dependencies();
+    // ...
+}</code></pre></div>
+<p>几个值得注意的设计：</p>
+<ul>
+<li><strong>副作用分析先行</strong>：<code class="inline">determine_side_effects()</code> 必须在 <code class="inline">reference_needed_symbols()</code> 之前，因为后者要根据模块副作用推导 import 标记。</li>
+<li><strong>dominator 临时引用</strong>：<code class="inline">wrap_modules()</code> 返回的 dominated modules 会在 tree shaking 期间被临时引用保护，分析完再取消——避免过早删除。</li>
+<li><strong>跨模块常量优化</strong>：<code class="inline">promote_deferred_write_constants()</code> / <code class="inline">prune_constant_branches()</code> 做常量内联与分支裁剪，这是 Rolldown 相比 Rollup 更强的优化。</li>
+</ul>
+<p><strong>3. GenerateStage（生成阶段）</strong></p>
+<p><code class="inline">generate_stage/</code> 目录有 28 个文件，是三阶段里最复杂的。核心包括：</p>
+<ul>
+<li><code class="inline">code_splitting.rs</code>（82KB）：chunk 分配</li>
+<li><code class="inline">compute_cross_chunk_links.rs</code>（168KB）：跨 chunk 引用</li>
+<li><code class="inline">order_wrapping.rs</code>（83KB）：模块执行顺序与包装</li>
+<li><code class="inline">chunk_optimizer.rs</code>（105KB）：chunk 优化</li>
+<li><code class="inline">render_chunk_to_assets.rs</code>：渲染成产物</li>
+</ul>
+<p>这里也内置了 HMR（<code class="inline">hmr/</code> 目录）、懒编译（<code class="inline">rolldown_plugin_lazy_compilation</code>）、import defer 等实验特性，体现了它作为 Vite 内核的定位。</p>
+<h3 id="为什么-vite-8-选-rolldown-而不是-rspack">为什么 Vite 8 选 Rolldown 而不是 Rspack</h3>
+<p>这是很多人会问的问题。答案在于<strong>兼容目标不同</strong>：</p>
+<ul>
+<li>Vite 的插件系统建立在 Rollup 的 hook 契约上（build hooks / output hooks）。Rolldown 兼容 Rollup API，迁移成本低；Rspack 兼容 Webpack API，插件模型完全不同。</li>
+<li>Vite 7 用 Rollup 做生产构建，Rolldown 是「把同一个内核换快的自然演进」；换 Rspack 等于重写整个插件体系。</li>
+<li>Rolldown 从设计之初就把 Vite 的需求（dev 预构建、HMR、Environment API、CSS 处理）作为一等公民，crates 里有大量 <code class="inline">rolldown_plugin_vite_*</code> 专用插件。</li>
+</ul>
+<p>一句话：<strong>Vite 选 Rolldown 是因为它要兼容 Rollup 生态，而不是 Webpack 生态</strong>。</p>
+<h2 id="oxc-编译层的-rust-工具箱">Oxc：编译层的 Rust 工具箱</h2>
+<h3 id="crate-结构">crate 结构</h3>
+<p>Oxc 的 <code class="inline">crates/</code> 下有 40+ 个 crate，核心的几个：</p>
+<div class="table-wrap"><table><thead><tr><th>crate</th><th>职责</th></tr></thead><tbody><tr><td><code class="inline">oxc_lexer</code></td><td>词法分析</td></tr><tr><td><code class="inline">oxc_parser</code></td><td>语法分析，生成 AST</td></tr><tr><td><code class="inline">oxc_ast</code> / <code class="inline">oxc_allocator</code></td><td>AST 定义与 arena 内存分配</td></tr><tr><td><code class="inline">oxc_semantic</code></td><td>作用域、符号、引用、控制流图</td></tr><tr><td><code class="inline">oxc_traverse</code></td><td>AST 遍历与变换框架</td></tr><tr><td><code class="inline">oxc_transformer</code></td><td>语法降级（TS / JSX / ES 各版本）</td></tr><tr><td><code class="inline">oxc_minifier</code></td><td>压缩</td></tr><tr><td><code class="inline">oxc_codegen</code></td><td>代码生成</td></tr><tr><td><code class="inline">oxc_linter</code> / <code class="inline">oxc_formatter</code></td><td>lint 与格式化</td></tr></tbody></table></div>
+<h3 id="parser-单遍-arena">parser：单遍 + arena</h3>
+<p><code class="inline">oxc_parser</code> 的入口很清楚：</p>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">pub struct Parser&lt;'a, C: ParserConfig = NoTokensParserConfig&gt; {
+    allocator: &amp;'a Allocator,
+    source_text: &amp;'a str,
+    source_type: SourceType,
+    options: ParseOptions,
+    config: C,
+}
+
+pub fn parse(self) -&gt; ParserReturn&lt;'a&gt;</code></pre></div>
+<p>几个关键设计：</p>
+<ul>
+<li><strong>源码不复制</strong>：<code class="inline">source_text</code> 原地解析，AST 里的字符串直接引用原源码的切片。</li>
+<li><strong>arena 分配</strong>：所有 AST 节点分配在 <code class="inline">oxc_allocator</code> 的 arena 里，释放时整块回收，避免逐节点 drop 的开销。</li>
+<li><strong>Span 用 u32</strong>：偏移是 32 位，源码上限 4GiB。</li>
+<li><strong>单遍解析</strong>：lexer 与 parser 同步推进，一次前向扫描同时产出 AST、token（按需）、trivia、module record。<code class="inline">unambiguous</code> 模式有少量延迟决策与 token 重解析。</li>
+<li><strong>不做语义分析</strong>：scope binding、符号解析交给 <code class="inline">oxc_semantic</code>。这是明确的职责分离。</li>
+</ul>
+<h3 id="semantic-索引化的符号表">semantic：索引化的符号表</h3>
+<p><code class="inline">oxc_semantic</code> 的 <code class="inline">Semantic</code> 结构：</p>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">pub struct Semantic&lt;'a&gt; {
+    nodes: AstNodes&lt;'a&gt;,        // parent pointers
+    scoping: Scoping,           // scopes / symbols / references
+    classes: ClassTable&lt;'a&gt;,
+    cfg: Option&lt;ControlFlowGraph&gt;,
+    // ...
+}</code></pre></div>
+<p>核心是 <code class="inline">Scoping</code>：它用 <code class="inline">SymbolId</code> / <code class="inline">ReferenceId</code> / <code class="inline">ScopeId</code> / <code class="inline">NodeId</code> 这些轻量索引把符号表组织成一组平铺的向量，查询是 O(1) 的索引访问而非哈希查找。<code class="inline">Reference</code> 通过 <code class="inline">node_id</code> 关联回 AST。这跟 Babel 用对象引用关联节点完全不同——索引化是 Rust 侧性能和内存友好的关键。</p>
+<h3 id="transformer-一次遍历-多-transform-分发">transformer：一次遍历，多 transform 分发</h3>
+<p><code class="inline">oxc_transformer</code> 的核心不是「跑多个完整 pass」，而是实现 <code class="inline">oxc_traverse::Traverse</code>，在<strong>一次 AST walk</strong> 中把每个节点分发给按固定顺序排列的 transform：</p>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">fn enter_expression(&amp;mut self, expr: &amp;mut Expression&lt;'a&gt;, ctx: &amp;mut TraverseCtx&lt;'a&gt;) {
+    self.common.enter_expression(expr, ctx);
+    if let Some(ts) = self.x0_typescript.as_mut() { ts.enter_expression(expr, ctx); }
+    self.plugins.enter_expression(expr, ctx);
+    self.x2_es2022.enter_expression(expr, ctx);
+    self.x2_es2021.enter_expression(expr, ctx);
+    self.x2_es2020.enter_expression(expr, ctx);
+    self.x2_es2018.enter_expression(expr, ctx);
+    self.x2_es2016.enter_expression(expr, ctx);
+    self.x4_regexp.enter_expression(expr, ctx);
+}</code></pre></div>
+<p>字段名的 <code class="inline">x0</code> / <code class="inline">x1</code> / <code class="inline">x2</code> 前缀就是执行优先级：TypeScript → JSX → ES 各版本 → RegExp。源码里有明确注释「all callbacks must run in order」——顺序错了语义就错。</p>
+<h2 id="三者对比表">三者对比表</h2>
+<div class="table-wrap"><table><thead><tr><th>维度</th><th>Rspack</th><th>Rolldown</th><th>Oxc</th></tr></thead><tbody><tr><td>层级</td><td>bundler</td><td>bundler</td><td>compiler</td></tr><tr><td>兼容目标</td><td>Webpack</td><td>Rollup</td><td>Babel/SWC 能力</td></tr><tr><td>核心语言</td><td>Rust</td><td>Rust</td><td>Rust</td></tr><tr><td>AST 来源</td><td>SWC Next</td><td>Oxc parser</td><td>自研</td></tr><tr><td>主要消费方</td><td>Rsbuild</td><td>Vite 8</td><td>Rolldown、Nuxt、oxlint</td></tr><tr><td>插件模型</td><td>Webpack 兼容</td><td>Rollup 兼容</td><td>crate API</td></tr><tr><td>增量构建</td><td>支持</td><td>ScanStage::Partial</td><td>—（无模块概念）</td></tr><tr><td>独特优势</td><td>Webpack 生态无痛迁移</td><td>Rollup 语义 + Rust 速度</td><td>全链路编译工具集</td></tr></tbody></table></div>
+<h2 id="一句话总结">一句话总结</h2>
+<ul>
+<li><strong>Rspack</strong>：Rust 写的 Webpack，让存量 Webpack 项目提速。</li>
+<li><strong>Rolldown</strong>：Rust 写的 Rollup，让 Vite 拥有统一内核。</li>
+<li><strong>Oxc</strong>：Rust 写的编译层工具箱，是 Rolldown 的底座，也能独立做 lint/format/transform。</li>
+</ul>
+<p>三者不是替代关系，而是分别在「兼容谁」和「在哪一层」上做了不同选择。理解了这个，再看它们的源码就不会迷路。</p>
+<h2 id="本卷文章">本卷文章</h2>
+<ol>
+<li>一张地图看清前端构建工具生态</li>
+<li>横评的八个维度</li>
+<li><strong>Rust 内核三巨头</strong>（本文）</li>
+<li><strong>整机对比</strong>：Vite 8、Rsbuild 2 与 Webpack 5</li>
+</ol><div class="article-nav">
+    <a class="prev" href="../comparison/02-dimensions.html">← 02 · 横评的八个维度：怎么选适合自己的工具</a>
+    <a class="next" href="../comparison/04-build-tools.html">04 · 整机对比：Vite 8、Rsbuild 2 与 Webpack 5 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

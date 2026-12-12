@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="Webpack 在 2026 年更多是「参照系」——Vite、Rspack、Rsbuild 的很多设计都是在对它做取舍。理解 Webpack 的 compiler / compilation / Tapable 模型，能让你看懂后来者为什么要那样设计。本文基于 Webpack 5.113.0 的真实源码，沿 Compiler.js 走一遍 run/watch → compile → emit 的完整链路，并讲清 hook 体系与 child compiler。">
+<title>12 · Webpack 源码解析：compiler、compilation 与 Tapable · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / 12 · Webpack 源码解析：compiler、compilation 与 Tapable</div>
+  <div class="article-head">
+    <span class="badge dark">源码</span>
+    <h1>12 · Webpack 源码解析：compiler、compilation 与 Tapable</h1>
+    <p class="digest">Webpack 在 2026 年更多是「参照系」——Vite、Rspack、Rsbuild 的很多设计都是在对它做取舍。理解 Webpack 的 compiler / compilation / Tapable 模型，能让你看懂后来者为什么要那样设计。本文基于 Webpack 5.113.0 的真实源码，沿 Compiler.js 走一遍 run/watch → compile → emit 的完整链路，并讲清 hook 体系与 child compiler。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#为什么最后还要读-webpack">为什么最后还要读 Webpack</a><a href="#三个核心对象">三个核心对象</a><a href="#tapable-webpack-的神经系统">Tapable：Webpack 的神经系统</a><a href="#run-一次性构建的入口">run()：一次性构建的入口</a><a href="#watch-监听构建">watch()：监听构建</a><a href="#compile-核心编译流程">compile()：核心编译流程</a><a href="#newcompilation-创建一次构建">newCompilation()：创建一次构建</a><a href="#shouldemit-与-emitassets">shouldEmit 与 emitAssets</a><a href="#done-与-additionalpass">done 与 additionalPass</a><a href="#child-compiler">child compiler</a><a href="#full-lifecycle-一览">full lifecycle 一览</a><a href="#版本与源码依据">版本与源码依据</a><a href="#本系列收尾">本系列收尾</a></aside>
+    <article class="markdown"><h1 id="12-webpack-源码解析-compiler-compilation-与-tapable">12 · Webpack 源码解析：compiler、compilation 与 Tapable</h1>
+<h2 id="为什么最后还要读-webpack">为什么最后还要读 Webpack</h2>
+<p>在 2026 年，新项目很少主动选 Webpack，但读它的源码依然值得——因为它是整个构建体系的<strong>参照系</strong>：</p>
+<ul>
+<li>Rspack 的核心目标是兼容 Webpack 的 loader / plugin / 配置。</li>
+<li>Rsbuild 的多环境、插件 hook 设计，很多概念来自 Webpack。</li>
+<li>Vite 的 Rollup 风格插件，常常要和 Webpack 生态做对比。</li>
+<li>你会在存量项目里持续遇到它。</li>
+</ul>
+<p>理解 Webpack，不是为了用它，而是为了看懂「其他工具为什么要那样设计」。</p>
+<h2 id="三个核心对象">三个核心对象</h2>
+<p>Webpack 的架构围绕三个对象：</p>
+<div class="table-wrap"><table><thead><tr><th>对象</th><th>职责</th><th>类比</th></tr></thead><tbody><tr><td><strong>Compiler</strong></td><td>总控：配置、生命周期、一次/监听构建、子编译器</td><td>工厂的调度中心</td></tr><tr><td><strong>Compilation</strong></td><td>一次构建的结果：模块图、chunk、asset</td><td>一批次的 produced goods</td></tr><tr><td><strong>Tapable hooks</strong></td><td>事件系统：插件挂载点</td><td>工厂里的各种传感器接口</td></tr></tbody></table></div>
+<p>一句话：<strong>Compiler 管流程，Compilation 管数据，Tapable 管扩展</strong>。</p>
+<h2 id="tapable-webpack-的神经系统">Tapable：Webpack 的神经系统</h2>
+<p>Webpack 的 hooks 全部由 <code class="inline">tapable</code> 创建。Compiler 构造函数里：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">const {
+  AsyncParallelHook,
+  AsyncSeriesHook,
+  SyncBailHook,
+  SyncHook
+} = require("tapable");
+
+this.hooks = Object.freeze({
+  initialize: new SyncHook([]),
+  beforeRun: new AsyncSeriesHook(["compiler"]),
+  run: new AsyncSeriesHook(["compiler"]),
+  make: new AsyncParallelHook(["compilation"]),
+  emit: new AsyncSeriesHook(["compilation"]),
+  done: new AsyncSeriesHook(["stats"]),
+  shouldEmit: new SyncBailHook(["compilation"]),
+  // ...
+});</code></pre></div>
+<p>hook 类型决定了插件能怎么参与：</p>
+<div class="table-wrap"><table><thead><tr><th>类型</th><th>行为</th><th>典型用途</th></tr></thead><tbody><tr><td><code class="inline">SyncHook</code></td><td>同步顺序执行</td><td>通知型（environment）</td></tr><tr><td><code class="inline">SyncBailHook</code></td><td>同步，任一返回非 undefined 即停</td><td>决策型（shouldEmit、entryOption）</td></tr><tr><td><code class="inline">AsyncSeriesHook</code></td><td>异步串行</td><td>需要等待的阶段（beforeRun、emit）</td></tr><tr><td><code class="inline">AsyncParallelHook</code></td><td>异步并行</td><td>可并行的任务（make）</td></tr></tbody></table></div>
+<p>插件这样挂载：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">compiler.hooks.emit.tapAsync('MyPlugin', (compilation, callback) =&gt; {
+  // 修改产物
+  callback();
+});</code></pre></div>
+<p>这种模型能力极强——插件几乎可以在任意阶段介入，但也导致 Webpack 概念多、心智负担重。这正是 Vite/Rsbuild 简化插件模型时要权衡的东西。</p>
+<h2 id="run-一次性构建的入口">run()：一次性构建的入口</h2>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">run(callback) {
+  if (this.running) {
+    callback(new ConcurrentCompilationError());
+    return;
+  }
+  this.running = true;
+
+  const finalCallback = (err, stats) =&gt; {
+    this.idle = true;
+    this.cache.beginIdle();
+    this.running = false;
+    if (err) this.hooks.failed.call(err);
+    if (callback !== undefined) callback(err, stats);
+    this.hooks.afterDone.call(stats);
+  };
+
+  const run = () =&gt; {
+    this.hooks.beforeRun.callAsync(this, (err) =&gt; {
+      if (err) return finalCallback(err);
+      this.hooks.run.callAsync(this, (err) =&gt; {
+        if (err) return finalCallback(err);
+        this.readRecords((err) =&gt; {
+          if (err) return finalCallback(err);
+          this.compile(onCompiled);
+        });
+      });
+    });
+  };
+
+  // idle 状态先结束缓存，再开跑
+  if (this.idle) {
+    this.cache.endIdle((err) =&gt; { /* ... */ run(); });
+  } else {
+    run();
+  }
+}</code></pre></div>
+<p>关键点：</p>
+<ul>
+<li><code class="inline">running</code> 标志防止并发编译。</li>
+<li><code class="inline">beforeRun → run → readRecords → compile</code>。</li>
+<li>缓存的 idle 管理：构建前 <code class="inline">endIdle</code>，结束后 <code class="inline">beginIdle</code>。</li>
+</ul>
+<h2 id="watch-监听构建">watch()：监听构建</h2>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">watch(watchOptions, handler) {
+  // ...
+  this.running = true;
+  this.watchMode = true;
+  const Watching = getWatching();  // memoize + 按需加载
+  this.watching = new Watching(this, watchOptions, handler);
+  return this.watching;
+}</code></pre></div>
+<p>一个细节：源码注释写着 "only reached by watch(), so a one-shot build never loads the watcher class"。<code class="inline">getWatching</code> 是 memoize 的懒加载——一次性构建根本不会加载 Watching 模块。这是很务实的优化。</p>
+<h2 id="compile-核心编译流程">compile()：核心编译流程</h2>
+<p>这是 Webpack 最核心的一段：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">compile(callback) {
+  const params = this.newCompilationParams();
+
+  this.hooks.beforeCompile.callAsync(params, (err) =&gt; {
+    if (err) return callback(err);
+    this.hooks.compile.call(params);
+
+    const compilation = this.newCompilation(params);
+
+    logger.time("make hook");
+    this.hooks.make.callAsync(compilation, (err) =&gt; {
+      // ...
+      this.hooks.finishMake.callAsync(compilation, (err) =&gt; {
+        // ...
+        process.nextTick(() =&gt; {
+          compilation.finish((err) =&gt; {
+            compilation.seal((err) =&gt; {
+              this.hooks.afterCompile.callAsync(compilation, (err) =&gt; {
+                return callback(null, compilation);
+              });
+            });
+          });
+        });
+      });
+    });
+  });
+}</code></pre></div>
+<p>顺序是一条链：</p>
+<div class="code-block"><pre><code>newCompilationParams
+  → beforeCompile
+  → compile
+  → newCompilation（触发 thisCompilation / compilation hook）
+  → make（构建模块图）
+  → finishMake
+  → compilation.finish()
+  → compilation.seal()（优化 + chunk 生成）
+  → afterCompile</code></pre></div>
+<p><code class="inline">make</code> 和 <code class="inline">seal</code> 是两个核心阶段：</p>
+<ul>
+<li><strong>make</strong>：从 entry 出发，递归解析依赖，构建模块图。</li>
+<li><strong>seal</strong>：冻结模块图，做 Tree Shaking、chunk 拆分、代码生成。</li>
+</ul>
+<p>对比一下后面工具的术语：Rspack/ Rolldown 里的 scan 大致对应 make，link + generate 大致对应 seal。理解了这一点，看那些工具会清晰很多。</p>
+<h2 id="newcompilation-创建一次构建">newCompilation()：创建一次构建</h2>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">newCompilation(params) {
+  const compilation = this.createCompilation(params);
+  compilation.name = this.name;
+  compilation.records = this.records;
+  this.hooks.thisCompilation.call(compilation, params);
+  this.hooks.compilation.call(compilation, params);
+  return compilation;
+}</code></pre></div>
+<p><code class="inline">thisCompilation</code> 和 <code class="inline">compilation</code> 两个 hook 的区别：</p>
+<ul>
+<li><code class="inline">thisCompilation</code>：只给当前 compiler 自己的插件用。</li>
+<li><code class="inline">compilation</code>：所有 compiler（含 child compiler）的插件都能用。</li>
+</ul>
+<p><code class="inline">createCompilation</code> 里还有 <code class="inline">_cleanupLastCompilation()</code>——清理上一次 compilation 的引用，配合缓存管理。</p>
+<h2 id="shouldemit-与-emitassets">shouldEmit 与 emitAssets</h2>
+<p>编译完成后，<code class="inline">onCompiled</code> 决定是否输出：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">if (this.hooks.shouldEmit.call(compilation) === false) {
+  // 跳过 emit，直接 done
+  return;
+}</code></pre></div>
+<p><code class="inline">shouldEmit</code> 是 <code class="inline">SyncBailHook</code>——任何插件返回 false 就能阻止输出（比如某些只分析不产出的插件）。</p>
+<p><code class="inline">emitAssets</code> 负责写文件：</p>
+<div class="code-block"><pre><code>emit hook → mkdirp(outputPath) → emit symlink assets
+  → emit normal assets → assetEmitted hook → afterEmit hook</code></pre></div>
+<p>源码里有几项成熟的输出优化：</p>
+<ul>
+<li><strong>immutable 文件跳过写入</strong>：内容 hash 文件名不变就不重写。</li>
+<li><strong>compareBeforeEmit</strong>：写入前比对内容，一致就跳过。</li>
+<li><strong>SizeOnlySource</strong>：用只记录大小的对象替换 asset source，降低内存。</li>
+</ul>
+<p>这些细节是 Webpack 多年打磨的产物，也是它在大项目里依然可靠的原因。</p>
+<h2 id="done-与-additionalpass">done 与 additionalPass</h2>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">this.hooks.done.callAsync(stats, (err) =&gt; {
+  // ...
+  if (compilation.hooks.needAdditionalPass.call()) {
+    compilation.needAdditionalPass = true;
+    this.hooks.additionalPass.callAsync((err) =&gt; {
+      this.compile(onCompiled);  // 再编译一次
+    });
+  }
+});</code></pre></div>
+<p><code class="inline">needAdditionalPass</code> 允许插件要求再来一轮编译（比如某些需要多遍处理的场景）。这是 Webpack hook 灵活性的体现——但这种灵活性也让流程更难预测。</p>
+<h2 id="child-compiler">child compiler</h2>
+<p><code class="inline">createChildCompiler()</code> 让插件/loader 发起子编译：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">const childCompiler = new Compiler(this.context, {
+  ...this.options,
+  output: { ...this.options.output, ...outputOptions }
+});
+childCompiler.parentCompilation = compilation;
+childCompiler.root = this.root;</code></pre></div>
+<p>共享与隔离的边界很讲究：</p>
+<ul>
+<li><strong>共享</strong>：inputFileSystem、resolverFactory、cache、modifiedFiles、timestamps。</li>
+<li><strong>隔离</strong>：<code class="inline">outputFileSystem = null</code>，部分 hooks 不复制。</li>
+</ul>
+<p>明确不复制的 hooks：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">["make", "compile", "emit", "afterEmit", "invalid", "done", "thisCompilation"]</code></pre></div>
+<p>理由很直观——这些是核心构建/输出 hook，复制过去会让 child 重复触发父级的关键逻辑。</p>
+<p><code class="inline">runAsChild()</code> 执行子编译，并把结果合并回父级：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">parentCompilation.children.push(compilation);
+for (const { name, source, info } of compilation.getAssets()) {
+  parentCompilation.emitAsset(name, source, info);
+}</code></pre></div>
+<h2 id="full-lifecycle-一览">full lifecycle 一览</h2>
+<div class="code-block"><pre><code>run / watch
+  → beforeRun / watchRun
+  → run
+  → readRecords
+  → compile
+      → beforeCompile → compile → newCompilation
+        (thisCompilation → compilation)
+      → make → finishMake
+      → compilation.finish()
+      → compilation.seal()
+      → afterCompile
+  → shouldEmit
+  → emitAssets
+      → emit → assetEmitted → afterEmit
+  → emitRecords
+  → done → afterDone</code></pre></div>
+<p>把这张图和 Rolldown 的三阶段对照看：</p>
+<div class="table-wrap"><table><thead><tr><th>Webpack</th><th>Rolldown</th><th>说明</th></tr></thead><tbody><tr><td>make</td><td>ScanStage</td><td>构建模块图</td></tr><tr><td>seal（前半）</td><td>LinkStage</td><td>绑定符号、tree shaking</td></tr><tr><td>seal（后半）+ emitAssets</td><td>GenerateStage</td><td>分包、代码生成、输出</td></tr></tbody></table></div>
+<h2 id="版本与源码依据">版本与源码依据</h2>
+<ul>
+<li>Webpack <strong>5.113.0</strong></li>
+<li>运行时依赖极简：<code class="inline">tapable ^2.3.4</code>、<code class="inline">enhanced-resolve ^5.27.0</code>、<code class="inline">webpack-sources ^3.7.1</code></li>
+<li>关键源码：<code class="inline">lib/Compiler.js</code></li>
+</ul>
+<h2 id="本系列收尾">本系列收尾</h2>
+<p>至此工具深挖卷的工具部分全部完成：</p>
+<ul>
+<li><strong>esbuild</strong>（E1/E2）：Go 内核、两阶段流水线、part 级 shaking</li>
+<li><strong>Rollup</strong>（RU1/RU2）：插件契约、模块图、BigInt 分包</li>
+<li><strong>Vite</strong>（V1–V3）：dev server、HMR、Rolldown 迁移</li>
+<li><strong>Rspack / Rsbuild</strong>（R / S）：原有 15 篇入门与源码文章</li>
+<li><strong>Oxc</strong>（O1/O2）：parser / semantic / transformer / minifier</li>
+<li><strong>Rolldown</strong>（RD1/RD2）：scan / link / generate 三阶段</li>
+<li><strong>Webpack</strong>（W1，本文）：compiler / compilation / Tapable 参照系</li>
+</ul><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · Webpack 生命周期时间线：run → compile → emit</h2><a class="demo-open" href="../demos/16-webpack-lab.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/16-webpack-lab.html" title="Webpack 生命周期时间线：run → compile → emit" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <a class="prev" href="../deep-dive/11-rolldown-internals.html">← 11 · Rolldown 源码细读：scan、link 与 generate 三阶段</a>
+    <span></span>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="要理解 2026 年的前端工具链，绕不开 Oxc。它是 VoidZero「统一高性能工具链」愿景的底座，也是 Rolldown 的 parser / transformer / minifier。本文以 oxc-parser 0.162.0 为准，从 40+ 个 crate 中理出主线，讲清 Oxc 到底是做什么的、核心 crate 如何分层、arena 分配与索引化符号表为什么是性能关键，以及它与 Babel、SWC 的定位差异。下一篇再逐层钻进源码。">
+<title>08 · Oxc：Rust 编译工具箱的架构全景 · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / 08 · Oxc：Rust 编译工具箱的架构全景</div>
+  <div class="article-head">
+    <span class="badge dark">源码</span>
+    <h1>08 · Oxc：Rust 编译工具箱的架构全景</h1>
+    <p class="digest">要理解 2026 年的前端工具链，绕不开 Oxc。它是 VoidZero「统一高性能工具链」愿景的底座，也是 Rolldown 的 parser / transformer / minifier。本文以 oxc-parser 0.162.0 为准，从 40+ 个 crate 中理出主线，讲清 Oxc 到底是做什么的、核心 crate 如何分层、arena 分配与索引化符号表为什么是性能关键，以及它与 Babel、SWC 的定位差异。下一篇再逐层钻进源码。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#先纠正一个定位问题">先纠正一个定位问题</a><a href="#一张-crate-地图">一张 crate 地图</a><a href="#编译流水线-从源码到优化后的代码">编译流水线：从源码到优化后的代码</a><a href="#性能来源一-arena-分配">性能来源一：arena 分配</a><a href="#性能来源二-索引化的符号表">性能来源二：索引化的符号表</a><a href="#性能来源三-单遍解析-一次遍历多变换">性能来源三：单遍解析 + 一次遍历多变换</a><a href="#parser-是单遍的">Parser 是单遍的</a><a href="#transformer-是一次-walk-分发多个-transform">Transformer 是一次 walk 分发多个 transform</a><a href="#与-babel-swc-的定位对比">与 Babel、SWC 的定位对比</a><a href="#谁在用-oxc">谁在用 Oxc</a><a href="#版本与兼容性">版本与兼容性</a><a href="#下一篇">下一篇</a><a href="#本系列">本系列</a></aside>
+    <article class="markdown"><h1 id="08-oxc-rust-编译工具箱的架构全景">08 · Oxc：Rust 编译工具箱的架构全景</h1>
+<h2 id="先纠正一个定位问题">先纠正一个定位问题</h2>
+<p>Oxc 的全名是 <strong>Oxidation Compiler</strong>（oxidation 是「氧化」，呼应 Rust）。官方 README 的第一句话是：</p>
+<blockquote>Oxc is a collection of high-performance tools for JavaScript and TypeScript written in Rust.</blockquote>
+<p>关键词是 <strong>a collection of tools</strong>——它是一组工具的集合，不是一个打包器，也不是一个像 Vite 那样的整机。</p>
+<p>它的官方定位分两组：</p>
+<ul>
+<li><strong>直接使用</strong>：Oxlint（lint）、Oxfmt（format）</li>
+<li><strong>作为构建基石</strong>：Parser、Transformer、Minifier、Resolver</li>
+</ul>
+<p>而它最重要的「岗位」，是成为 <strong>Rolldown 的 parser / transformer / minifier</strong>，进而成为 Vite 8 的编译底座。README 明确写着：</p>
+<blockquote>It powers Rolldown (Vite's bundler) and enables the next generation of ultra-fast development tools.</blockquote>
+<h2 id="一张-crate-地图">一张 crate 地图</h2>
+<p>Oxc 仓库的 <code class="inline">crates/</code> 目录有 40+ 个子目录。全部列出来会淹没有效信息，先按职责分组抓主线：</p>
+<div class="table-wrap"><table><thead><tr><th>职责</th><th>核心 crate</th><th>作用</th></tr></thead><tbody><tr><td>词法 / 语法</td><td><code class="inline">oxc_lexer</code>、<code class="inline">oxc_parser</code></td><td>token 化、生成 AST</td></tr><tr><td>AST 基础</td><td><code class="inline">oxc_ast</code>、<code class="inline">oxc_allocator</code>、<code class="inline">oxc_span</code>、<code class="inline">oxc_syntax</code></td><td>AST 定义、arena 分配、跨度与语法常量</td></tr><tr><td>语义</td><td><code class="inline">oxc_semantic</code>、<code class="inline">oxc_cfg</code></td><td>作用域/符号/引用、控制流图</td></tr><tr><td>遍历</td><td><code class="inline">oxc_traverse</code>、<code class="inline">oxc_ast_visit</code></td><td>AST 遍历与变换框架</td></tr><tr><td>转换</td><td><code class="inline">oxc_transformer</code>、<code class="inline">oxc_transformer_plugins</code>、<code class="inline">oxc_isolated_declarations</code></td><td>语法降级、d.ts 生成</td></tr><tr><td>优化</td><td><code class="inline">oxc_minifier</code>、<code class="inline">oxc_mangler</code></td><td>压缩、标识符混淆</td></tr><tr><td>生成</td><td><code class="inline">oxc_codegen</code>、<code class="inline">oxc_estree</code></td><td>代码生成、ESTree 兼容</td></tr><tr><td>工具</td><td><code class="inline">oxc_linter</code>、<code class="inline">oxc_formatter*</code>、<code class="inline">oxc_resolver</code></td><td>lint、格式化、模块解析</td></tr></tbody></table></div>
+<p>完整目录里还有 <code class="inline">oxc_ecmascript</code>、<code class="inline">oxc_regular_expression</code>、<code class="inline">oxc_jsdoc</code>、<code class="inline">oxc_language_server</code>、<code class="inline">oxc_react_compiler</code>、<code class="inline">oxc_relay</code> 等，覆盖更专门的场景。</p>
+<h2 id="编译流水线-从源码到优化后的代码">编译流水线：从源码到优化后的代码</h2>
+<p>把主线 crate 串起来，是一条典型的编译流水线：</p>
+<div class="code-block"><pre><code>source_text
+   │
+   ▼
+oxc_lexer ────────► tokens + trivia(comments)
+   │
+   ▼
+oxc_parser ───────► Program (AST) + ModuleRecord + diagnostics
+   │
+   ▼
+oxc_semantic ─────► Scoping(scopes/symbols/refs) + AstNodes(parent) + CFG
+   │
+   ▼
+oxc_transformer ──► 变换后的 AST（TS/JSX/ES 降级）
+   │
+   ▼
+oxc_minifier ─────► 优化后的 AST（压缩/混淆）
+   │
+   ▼
+oxc_codegen ──────► 代码字符串 + sourcemap</code></pre></div>
+<p>关键点：<strong>这条链路里的每一步都在操作同一套 AST</strong>，而这棵 AST 从创建到销毁都活在 arena 里。这正是 Oxc 快的结构性原因。</p>
+<h2 id="性能来源一-arena-分配">性能来源一：arena 分配</h2>
+<p><code class="inline">oxc_parser::Parser</code> 的构造函数第一个参数就是 allocator：</p>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">pub fn new(
+    allocator: &amp;'a Allocator,
+    source_text: &amp;'a str,
+    source_type: SourceType,
+) -&gt; Self</code></pre></div>
+<p>源码注释写得很直白：</p>
+<blockquote>AST is allocated in a memory arena (oxc_allocator) for fast AST drop</blockquote>
+<p>arena（竞技场）分配的核心思想是：</p>
+<ol>
+<li>一次性向系统申请一大块内存。</li>
+<li>所有 AST 节点在这块内存里按序分配，几乎无碎片。</li>
+<li>销毁时整块释放，不逐个 drop 节点。</li>
+</ol>
+<p>这对 AST 这种「海量小对象、生命周期一致」的数据结构极为契合。相比之下，Babel 的节点是分散在堆上的普通 JS 对象，分配和 GC 成本都高得多。</p>
+<p><strong>源码不复制</strong>是另一个关键设计。注释说：</p>
+<blockquote><code class="inline">source_text</code> is parsed in place. It is not copied into allocator. <code class="inline">Program::source_text</code> and strings in the AST refer to <code class="inline">source_text</code> itself.</blockquote>
+<p>也就是说 AST 里的标识符、字符串字面量都是指向原源码的切片（<code class="inline">&amp;str</code>），不是复制出来的新字符串。Span 用 <code class="inline">u32</code> 存偏移（源码上限 4GiB），整个结构非常紧凑。</p>
+<h2 id="性能来源二-索引化的符号表">性能来源二：索引化的符号表</h2>
+<p>parser 不做语义分析——这是明确的职责划分。scope binding 和符号解析交给 <code class="inline">oxc_semantic</code>。</p>
+<p><code class="inline">Semantic</code> 结构持有的核心字段：</p>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">pub struct Semantic&lt;'a&gt; {
+    nodes: AstNodes&lt;'a&gt;,      // parent pointers
+    scoping: Scoping,         // scopes / symbols / references
+    classes: ClassTable&lt;'a&gt;,
+    cfg: Option&lt;ControlFlowGraph&gt;,
+    // ...
+}</code></pre></div>
+<p><code class="inline">Scoping</code> 用一组轻量 ID 把符号表组织成平铺的向量：</p>
+<ul>
+<li><code class="inline">ScopeId</code> → 作用域</li>
+<li><code class="inline">SymbolId</code> → 符号</li>
+<li><code class="inline">ReferenceId</code> → 引用</li>
+<li><code class="inline">NodeId</code> → AST 节点</li>
+</ul>
+<p><code class="inline">Reference</code> 通过 <code class="inline">node_id</code> 关联回 AST，<code class="inline">Scoping</code> 提供 <code class="inline">symbol_scope_id()</code>、<code class="inline">get_resolved_references()</code>、<code class="inline">symbol_declaration()</code> 等 O(1) 查询。这跟 Babel 用 JS 对象互相引用完全不同——<strong>索引化</strong>是 Rust 侧性能和内存友好的关键。</p>
+<p><code class="inline">oxc_semantic</code> 还提供可选的 parent pointers（<code class="inline">with_build_nodes(true)</code>）和控制流图（<code class="inline">with_cfg</code>），让上层工具能按需取用，不为不需要的能力付费。</p>
+<h2 id="性能来源三-单遍解析-一次遍历多变换">性能来源三：单遍解析 + 一次遍历多变换</h2>
+<h3 id="parser-是单遍的">Parser 是单遍的</h3>
+<p>Oxc parser 的 <code class="inline">parse_program()</code> 里，lexer 与 parser 同步推进：</p>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">self.token = self.lexer.first_token();
+let hashbang = self.parse_hashbang();
+self.ctx |= Context::TopLevel;
+let (directives, statements) = self.parse_directives_and_statements(false);</code></pre></div>
+<p>一次前向扫描同时产出 AST、token（按需收集）、comments（<code class="inline">trivia_builder</code>）、module record 和 diagnostics。默认配置下 token 都不收集（<code class="inline">NoTokensParserConfig</code>），进一步省开销。</p>
+<p>只有 <code class="inline">unambiguous</code> 源文件（同时可能是 script 或 module）会做少量延迟决策和 token 重解析——这是必要的例外。</p>
+<h3 id="transformer-是一次-walk-分发多个-transform">Transformer 是一次 walk 分发多个 transform</h3>
+<p>这是架构上很巧的一点。Oxc transformer <strong>不是</strong>对整棵 AST 跑多个完整 pass，而是实现 <code class="inline">oxc_traverse::Traverse</code>，在一次遍历中把每个节点分发给按固定顺序排列的 transform：</p>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">fn enter_expression(&amp;mut self, expr: &amp;mut Expression&lt;'a&gt;, ctx: &amp;mut TraverseCtx&lt;'a&gt;) {
+    self.common.enter_expression(expr, ctx);
+    if let Some(ts) = self.x0_typescript.as_mut() { ts.enter_expression(expr, ctx); }
+    self.plugins.enter_expression(expr, ctx);
+    self.x2_es2022.enter_expression(expr, ctx);
+    self.x2_es2021.enter_expression(expr, ctx);
+    // ...
+}</code></pre></div>
+<p>字段名前缀 <code class="inline">x0</code> / <code class="inline">x1</code> / <code class="inline">x2</code> 表示优先级：TypeScript → JSX → ES 各版本 → RegExp。源码里有硬约束注释：</p>
+<blockquote>all callbacks must run in order. Keep TransformOptions field order and docs in sync with this order.</blockquote>
+<p>顺序错了语义就错——比如装饰器和 class properties 的处理顺序，直接影响最终代码。</p>
+<h2 id="与-babel-swc-的定位对比">与 Babel、SWC 的定位对比</h2>
+<div class="table-wrap"><table><thead><tr><th>维度</th><th>Oxc</th><th>Babel</th><th>SWC</th></tr></thead><tbody><tr><td>语言</td><td>Rust</td><td>JavaScript</td><td>Rust</td></tr><tr><td>形态</td><td>工具箱（多 crate）</td><td>单一工具 + 插件生态</td><td>编译器 + 库</td></tr><tr><td>AST 内存</td><td>arena + 索引化符号</td><td>堆对象 + 对象引用</td><td>Rust 结构</td></tr><tr><td>生态位</td><td>Rolldown/Vite 底座</td><td>生态最大、插件最全</td><td>Rspack/Next.js 使用</td></tr><tr><td>主要优势</td><td>全链路、性能、可组合</td><td>生态与灵活性</td><td>转换性能、成熟</td></tr></tbody></table></div>
+<p>三者不是简单的替代关系。Babel 的插件生态仍是最大的；SWC 在 Next.js、Rspack 里用得很广；Oxc 的优势在于<strong>从 parser 到 codegen 全覆盖，且为组合使用而设计</strong>。</p>
+<h2 id="谁在用-oxc">谁在用 Oxc</h2>
+<p>README 列出的使用者：</p>
+<ul>
+<li><strong>Rolldown</strong>：用 Oxc 做 parse、transform、minify</li>
+<li><strong>Nuxt</strong>：用 Oxc 做解析</li>
+<li><strong>oxlint</strong>：独立的 lint 工具（Preact、Shopify、字节、Shopee 等在用）</li>
+<li><strong>Nova / swc-node / knip</strong>：用 <code class="inline">oxc_resolver</code> 做模块解析</li>
+</ul>
+<h2 id="版本与兼容性">版本与兼容性</h2>
+<p>本文依据的版本：</p>
+<ul>
+<li><code class="inline">oxc-parser</code> <strong>0.162.0</strong>（Node API，NAPI 绑定，支持 WASM 回退）</li>
+<li>Rolldown 1.5.0 的 devDependency 里锁定了 <code class="inline">oxc-parser = 0.162.0</code></li>
+<li>Node 要求：<code class="inline">^20.19.0 || &gt;=22.12.0</code></li>
+</ul>
+<p>Oxc 的 AST 目标是 <strong>ESTree 兼容</strong>（有 <code class="inline">oxc_estree</code> crate），这也是它能被 Rollup 4、Rolldown 等工具消费的前提。</p>
+<h2 id="下一篇">下一篇</h2>
+<p>本篇建立了 Oxc 的架构地图。下一篇《Oxc 源码细读》会逐层钻进真实源码：</p>
+<ul>
+<li><code class="inline">oxc_parser</code>：<code class="inline">Parser::parse()</code> 的完整流程、<code class="inline">ParserReturn</code> 结构、trivia 与 module record 如何产出</li>
+<li><code class="inline">oxc_semantic</code>：<code class="inline">SemanticBuilder</code> 如何构建作用域表、ReferenceFlags 如何标记读写</li>
+<li><code class="inline">oxc_transformer</code>：<code class="inline">Traverse</code> 回调的分发机制、transform 顺序依赖</li>
+<li><code class="inline">oxc_minifier</code>：压缩策略与 mangler</li>
+<li><code class="inline">oxc_codegen</code>：代码生成与 sourcemap</li>
+</ul>
+<h2 id="本系列">本系列</h2>
+<ul>
+<li><strong>O1 · Oxc 架构全景</strong>（本文）</li>
+<li><strong>O2 · Oxc 源码细读</strong>：parser → semantic → transformer → minifier → codegen</li>
+</ul><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · Oxc 编译流水线实验室：六步与 transform 分发</h2><a class="demo-open" href="../demos/14-oxc-lab.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/14-oxc-lab.html" title="Oxc 编译流水线实验室：六步与 transform 分发" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <a class="prev" href="../deep-dive/08-ast-layers.html">← 08 · Rsbuild 与 AST：语法树到底发生在哪一层</a>
+    <a class="next" href="../deep-dive/09-oxc-internals.html">09 · Oxc 源码细读：parser、semantic、transformer 与 minifier →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

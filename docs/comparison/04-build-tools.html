@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="整机层是开发者真正每天打交道的一层。Vite 8 用 Rolldown 统一了内核，Rsbuild 2 基于 Rspack 主打开箱即用，Webpack 5 是生态最全的参照系。本文不比参数，而是从三条真实链路（dev、build、插件）切入，讲清三者设计哲学的差异，并给出一张按场景选型的决策表。">
+<title>04 · 整机对比：Vite 8、Rsbuild 2 与 Webpack 5 · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../comparison/index.html">代表工具横评</a> / 04 · 整机对比：Vite 8、Rsbuild 2 与 Webpack 5</div>
+  <div class="article-head">
+    <span class="badge green">对比</span>
+    <h1>04 · 整机对比：Vite 8、Rsbuild 2 与 Webpack 5</h1>
+    <p class="digest">整机层是开发者真正每天打交道的一层。Vite 8 用 Rolldown 统一了内核，Rsbuild 2 基于 Rspack 主打开箱即用，Webpack 5 是生态最全的参照系。本文不比参数，而是从三条真实链路（dev、build、插件）切入，讲清三者设计哲学的差异，并给出一张按场景选型的决策表。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#三者代表三种设计哲学">三者代表三种设计哲学</a><a href="#开发链路对比">开发链路对比</a><a href="#vite-8-按需编译-原生-esm">Vite 8：按需编译 + 原生 ESM</a><a href="#rsbuild-2-rspack-内核-完整-dev-server">Rsbuild 2：Rspack 内核 + 完整 dev server</a><a href="#webpack-5-dev-server-是编译器的包装">Webpack 5：dev server 是编译器的包装</a><a href="#开发链路小结">开发链路小结</a><a href="#生产构建链路对比">生产构建链路对比</a><a href="#vite-8-rolldown">Vite 8 → Rolldown</a><a href="#rsbuild-2-rspack">Rsbuild 2 → Rspack</a><a href="#webpack-5-自己的编译器">Webpack 5 → 自己的编译器</a><a href="#生产构建小结">生产构建小结</a><a href="#插件生态对比">插件生态对比</a><a href="#webpack-tapable-hook-的集大成">Webpack：Tapable hook 的集大成</a><a href="#vite-rollup-契约-兼容层">Vite：Rollup 契约 + 兼容层</a><a href="#rsbuild-配置编排型插件">Rsbuild：配置编排型插件</a><a href="#迁移路径对比">迁移路径对比</a><a href="#场景决策表">场景决策表</a><a href="#一个务实建议">一个务实建议</a><a href="#本卷文章">本卷文章</a></aside>
+    <article class="markdown"><h1 id="04-整机对比-vite-8-rsbuild-2-与-webpack-5">04 · 整机对比：Vite 8、Rsbuild 2 与 Webpack 5</h1>
+<h2 id="三者代表三种设计哲学">三者代表三种设计哲学</h2>
+<div class="table-wrap"><table><thead><tr><th>工具</th><th>设计哲学</th><th>一句话</th></tr></thead><tbody><tr><td><strong>Vite 8</strong></td><td>开发体验优先，按需编译</td><td>dev 不打包，靠浏览器原生 ESM</td></tr><tr><td><strong>Rsbuild 2</strong></td><td>开箱即用，兼容优先</td><td>基于 Rspack，把最佳实践内置</td></tr><tr><td><strong>Webpack 5</strong></td><td>极致灵活，生态为王</td><td>一切皆可配置，代价是复杂度</td></tr></tbody></table></div>
+<p>这个差异会贯穿到 dev、build、插件的每一处设计。下面逐条拆开。</p>
+<h2 id="开发链路对比">开发链路对比</h2>
+<h3 id="vite-8-按需编译-原生-esm">Vite 8：按需编译 + 原生 ESM</h3>
+<p>Vite 的 dev server 不预先打包应用代码。浏览器请求哪个模块，server 就实时转换哪个模块返回。核心链路：</p>
+<div class="code-block"><pre><code>浏览器请求 /src/App.tsx
+  → dev server 中间件
+  → transformRequest
+  → Oxc 转换 TS/JSX
+  → importAnalysis 改写 import（加 ?t= 时间戳、指向预构建依赖）
+  → 返回 ESM 给浏览器</code></pre></div>
+<p>依赖（node_modules 里的包）则走另一条：启动时用 Rolldown 预构建成优化后的 ESM，缓存在 <code class="inline">node_modules/.vite/deps</code>。这样做是因为依赖通常是稳定的 ESM/CJS 大包，逐个请求太慢。</p>
+<p>HMR 靠 WebSocket：服务端算出更新边界（哪些模块失效、影响到谁），客户端收到 <code class="inline">js-update</code> / <code class="inline">css-update</code> / <code class="inline">full-reload</code> 消息后按需更新。Vite 8 的模块图有软失效机制——改一个模块时保留 transformResult，只换 <code class="inline">?t=</code> 时间戳。</p>
+<h3 id="rsbuild-2-rspack-内核-完整-dev-server">Rsbuild 2：Rspack 内核 + 完整 dev server</h3>
+<p>Rsbuild 的 dev server 基于 Rspack 编译，链路更接近传统打包器：</p>
+<div class="code-block"><pre><code>文件变化
+  → Rsbuild 监听
+  → Rspack 增量编译
+  → dev middleware 提供产物
+  → HMR runtime 更新</code></pre></div>
+<p>Rsbuild 的优势在于<strong>它替你做完了所有配置</strong>：TS、JSX、CSS Modules、Less/Sass、图片处理、多环境构建，开箱即用。你不需要像 Webpack 那样自己配一堆 loader。它的插件系统围绕「配置修改 + 生命周期 hook」，比 Webpack 轻。</p>
+<h3 id="webpack-5-dev-server-是编译器的包装">Webpack 5：dev server 是编译器的包装</h3>
+<p>Webpack 的 <code class="inline">watch</code> 模式核心在 Compiler：<code class="inline">watch()</code> 创建 <code class="inline">Watching</code> 实例，文件变化触发重新 <code class="inline">compile()</code>，产物通过 dev middleware 提供。</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">watch(watchOptions, handler) {
+  this.running = true;
+  this.watchMode = true;
+  const Watching = getWatching();  // 按需加载
+  this.watching = new Watching(this, watchOptions, handler);
+  return this.watching;
+}</code></pre></div>
+<p>Webpack 的编译核心是 <code class="inline">compile()</code>：</p>
+<div class="code-block"><pre><code>beforeCompile → compile → newCompilation
+  → make → finishMake → compilation.finish()
+  → compilation.seal() → afterCompile</code></pre></div>
+<p><code class="inline">make</code> 阶段构建模块图，<code class="inline">seal</code> 阶段做优化和 chunk 生成。HMR 通过 compilation 里的 hot module replacement 插件实现。</p>
+<h3 id="开发链路小结">开发链路小结</h3>
+<div class="table-wrap"><table><thead><tr><th>维度</th><th>Vite 8</th><th>Rsbuild 2</th><th>Webpack 5</th></tr></thead><tbody><tr><td>dev 是否打包应用代码</td><td>否（按需）</td><td>是（增量编译）</td><td>是（增量编译）</td></tr><tr><td>首屏冷启动</td><td>最快</td><td>快</td><td>较慢（大项目明显）</td></tr><tr><td>HMR 粒度</td><td>模块级，软失效</td><td>模块级</td><td>模块级</td></tr><tr><td>dev/build 一致性</td><td>有差异（两套链历史上）</td><td>一致（同内核）</td><td>一致</td></tr></tbody></table></div>
+<blockquote>Vite 8 统一到 Rolldown 后，dev 预构建和生产构建用同一内核，历史上「dev 和 build 行为不一致」的问题大幅缓解。这是理解 Vite 8 价值的关键。</blockquote>
+<h2 id="生产构建链路对比">生产构建链路对比</h2>
+<h3 id="vite-8-rolldown">Vite 8 → Rolldown</h3>
+<p>Vite 8 的 <code class="inline">build()</code> 核心从过去的 <code class="inline">rollup(inputOptions)</code> 变成：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">const { rolldown } = await import('rolldown');
+const bundler = await rolldown(resolveRolldownOptions(...));
+const result = await bundler.write();</code></pre></div>
+<p>配置兼容层 <code class="inline">nativeConfigCompat.ts</code> 负责把 <code class="inline">build.rollupOptions</code> 转成 <code class="inline">rolldownOptions</code>，把 <code class="inline">esbuild</code> 选项转成 Oxc 选项。生产链现在完全是 Rust 栈：Rolldown 打包 + Oxc 转换/压缩 + Lightning CSS。</p>
+<h3 id="rsbuild-2-rspack">Rsbuild 2 → Rspack</h3>
+<p>Rsbuild 的 <code class="inline">build()</code> 最终调用 <code class="inline">createCompiler</code> 生成 Rspack compiler，然后执行。它把 Rsbuild 配置翻译成 Rspack 配置：</p>
+<div class="code-block"><pre><code>Rsbuild config
+  → 归一化（default → merge → environment config）
+  → modifyBundlerChain
+  → modifyRspackConfig
+  → Rspack compiler
+  → build()</code></pre></div>
+<p>Rsbuild 的多环境（environment）模型是独特优势——一份配置可以产出 web / node / worker 等多套产物。</p>
+<h3 id="webpack-5-自己的编译器">Webpack 5 → 自己的编译器</h3>
+<p>Webpack 的生产链就是 <code class="inline">run()</code>：</p>
+<div class="code-block"><pre><code>beforeRun → run → readRecords → compile
+  → shouldEmit → emitAssets → done → afterDone</code></pre></div>
+<p><code class="inline">emitAssets</code> 阶段有大量产物优化：immutable 文件跳过写入、<code class="inline">compareBeforeEmit</code> 内容比对、<code class="inline">SizeOnlySource</code> 降低内存。这些细节体现了 Webpack 多年打磨的成熟度。</p>
+<h3 id="生产构建小结">生产构建小结</h3>
+<div class="table-wrap"><table><thead><tr><th>维度</th><th>Vite 8 (Rolldown)</th><th>Rsbuild 2 (Rspack)</th><th>Webpack 5</th></tr></thead><tbody><tr><td>内核语言</td><td>Rust</td><td>Rust</td><td>JS</td></tr><tr><td>构建速度</td><td>很快（官方称 10–30x 提升）</td><td>快</td><td>中等（靠缓存改善）</td></tr><tr><td>Tree Shaking</td><td>精准（Rollup 血统）</td><td>强（Rspack）</td><td>强</td></tr><tr><td>分包策略</td><td>继承 Rollup</td><td>多环境 + 灵活</td><td>最丰富（splitChunks）</td></tr><tr><td>配置兼容</td><td>Rollup 配置兼容层</td><td>Webpack 配置兼容</td><td>原生</td></tr></tbody></table></div>
+<h2 id="插件生态对比">插件生态对比</h2>
+<h3 id="webpack-tapable-hook-的集大成">Webpack：Tapable hook 的集大成</h3>
+<p>Webpack 的插件通过 <code class="inline">compiler.hooks.xxx.tap()</code> 挂载到生命周期。hook 类型丰富（Sync / AsyncSeries / AsyncParallel / Bail / Waterfall / Loop），能力极强，但要理解 compiler、compilation、module factory 等多个对象。</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">compiler.hooks.emit.tapAsync('MyPlugin', (compilation, callback) =&gt; {
+  // 修改产物
+  callback();
+});</code></pre></div>
+<h3 id="vite-rollup-契约-兼容层">Vite：Rollup 契约 + 兼容层</h3>
+<p>Vite 插件复用 Rollup 的 hook 契约（build hooks / output hooks），再加 Vite 专属 hook（<code class="inline">config</code>、<code class="inline">configureServer</code>、<code class="inline">transformIndexHtml</code> 等）。unplugin 这类适配层能让一份插件同时支持 Vite / Webpack / Rsbuild。</p>
+<p>但要注意：Vite 8 换 Rolldown 后，<strong>自定义 Rollup 插件需要检查兼容性</strong>——虽然大部分能跑，但依赖 Rollup 内部行为的插件可能要改。</p>
+<h3 id="rsbuild-配置编排型插件">Rsbuild：配置编排型插件</h3>
+<p>Rsbuild 插件更偏向「修改配置 + 注册生命周期 hook」：</p>
+<div class="code-block"><div class="code-lang">js</div><pre><code class="language-javascript">export default {
+  name: 'my-plugin',
+  setup(api) {
+    api.modifyRspackConfig(config =&gt; { /* ... */ });
+    api.onBeforeBuild(() =&gt; { /* ... */ });
+  }
+}</code></pre></div>
+<p>它的心智负担比 Webpack 小，因为大多数需求就是改配置。深度定制时则暴露 <code class="inline">tools.bundlerChain</code> 和 <code class="inline">tools.rspack</code> 两级逃生舱。</p>
+<h2 id="迁移路径对比">迁移路径对比</h2>
+<div class="table-wrap"><table><thead><tr><th>从 → 到</th><th>难度</th><th>关键点</th></tr></thead><tbody><tr><td>Webpack → Rsbuild</td><td>低</td><td>配置结构相近，Rspack 兼容 loader/plugin</td></tr><tr><td>Webpack → Vite</td><td>中高</td><td>配置体系完全不同，插件要换</td></tr><tr><td>Vite 7 → Vite 8</td><td>低到中</td><td>大部分配置无感，检查自定义 Rollup 插件</td></tr><tr><td>CRA / Vue CLI → Vite / Rsbuild</td><td>低</td><td>官方提供迁移指南</td></tr><tr><td>任意 → Webpack</td><td>高</td><td>通常只在有强兼容需求时才这样迁</td></tr></tbody></table></div>
+<h2 id="场景决策表">场景决策表</h2>
+<div class="table-wrap"><table><thead><tr><th>你的情况</th><th>推荐</th><th>理由</th></tr></thead><tbody><tr><td>新项目，追求开发体验</td><td>Vite 8</td><td>冷启动与 HMR 最快，配置简洁</td></tr><tr><td>大型 C 端应用，要稳定</td><td>Rsbuild 或 Webpack</td><td>生态成熟，多环境与产物优化强</td></tr><tr><td>存量 Webpack 项目想提速</td><td>Rsbuild / Rspack</td><td>兼容优先，改动最小</td></tr><tr><td>组件库 / SDK</td><td>Rollup / Rsbuild</td><td>产物精准，Tree Shaking 强</td></tr><tr><td>复杂 monorepo，多目标产物</td><td>Rsbuild</td><td>多环境模型是独特优势</td></tr><tr><td>需要大量现成 loader/plugin</td><td>Webpack</td><td>生态最全</td></tr></tbody></table></div>
+<h2 id="一个务实建议">一个务实建议</h2>
+<p>如果你是 2026 年新立项目，决策可以简化成两步：</p>
+<ol>
+<li><strong>默认选 Vite 8</strong>。它在开发体验、构建速度、社区活跃度上综合最强，Rolldown 迁移后生产构建也不再是短板。</li>
+<li><strong>如果有强 Webpack 兼容需求</strong>（存量插件、团队熟悉度、企业规范），选 Rsbuild。它让你用接近 Webpack 的方式拿到 Rust 级性能。</li>
+</ol>
+<p>Webpack 5 在 2026 年更多是「参照系」和「存量维护」的角色——新项目很少主动选它，但理解它对理解整个构建体系依然必要。</p>
+<h2 id="本卷文章">本卷文章</h2>
+<ol>
+<li>一张地图看清前端构建工具生态</li>
+<li>横评的八个维度</li>
+<li>Rust 内核三巨头：Rspack、Rolldown、Oxc</li>
+<li><strong>整机对比</strong>（本文）</li>
+</ol>
+<p>下一卷进入工具深度解析，逐个钻进源码。</p><div class="article-nav">
+    <a class="prev" href="../comparison/03-rust-kernels.html">← 03 · Rust 内核三巨头：Rspack、Rolldown、Oxc</a>
+    <a class="next" href="../deep-dive/index.html">进入工具深度解析 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

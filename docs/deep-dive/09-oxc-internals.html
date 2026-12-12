@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="这一篇不再讲概念，直接读源码。我们从 oxc_parser 的 parse() 入口出发，看它如何用 arena 和单遍扫描产出 AST；再进 oxc_semantic 看 Scoping 怎样用 ID 索引组织符号与引用；然后钻进 oxc_transformer，理解「一次遍历、多 transform 分发」的具体实现与顺序依赖；最后看 minifier 与 codegen 的职责。所有代码片段均对照 oxc 仓库 main 分支。">
+<title>09 · Oxc 源码细读：parser、semantic、transformer 与 minifier · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / 09 · Oxc 源码细读：parser、semantic、transformer 与 minifier</div>
+  <div class="article-head">
+    <span class="badge dark">源码</span>
+    <h1>09 · Oxc 源码细读：parser、semantic、transformer 与 minifier</h1>
+    <p class="digest">这一篇不再讲概念，直接读源码。我们从 oxc_parser 的 parse() 入口出发，看它如何用 arena 和单遍扫描产出 AST；再进 oxc_semantic 看 Scoping 怎样用 ID 索引组织符号与引用；然后钻进 oxc_transformer，理解「一次遍历、多 transform 分发」的具体实现与顺序依赖；最后看 minifier 与 codegen 的职责。所有代码片段均对照 oxc 仓库 main 分支。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#一-oxc_parser-从-parse-到-parserreturn">一、oxc_parser：从 parse() 到 ParserReturn</a><a href="#入口链路">入口链路</a><a href="#parse_program-单遍扫描的骨架">parse_program：单遍扫描的骨架</a><a href="#parserreturn-一次解析的全部产出">ParserReturn：一次解析的全部产出</a><a href="#unambiguous-唯一的-多次决策-例外">unambiguous：唯一的「多次决策」例外</a><a href="#parser-明确不做的">parser 明确不做的</a><a href="#二-oxc_semantic-索引化的语义层">二、oxc_semantic：索引化的语义层</a><a href="#semantic-结构">Semantic 结构</a><a href="#scoping-符号表的核心">Scoping：符号表的核心</a><a href="#referenceflags-读-写-读写">ReferenceFlags：读/写/读写</a><a href="#全局引用的判断">全局引用的判断</a><a href="#三-oxc_transformer-一次-walk-多-transform-分发">三、oxc_transformer：一次 walk，多 transform 分发</a><a href="#核心入口">核心入口</a><a href="#transformerimpl-顺序是硬约束">TransformerImpl：顺序是硬约束</a><a href="#分发示例-enter_expression">分发示例：enter_expression</a><a href="#一个顺序依赖的精彩例子-class-处理">一个顺序依赖的精彩例子：class 处理</a><a href="#性能优化-exit-阶段的短路">性能优化：exit 阶段的短路</a><a href="#transform-后的结果">Transform 后的结果</a><a href="#四-minifier-与-codegen">四、minifier 与 codegen</a><a href="#oxc_minifier-oxc_mangler">oxc_minifier / oxc_mangler</a><a href="#oxc_codegen">oxc_codegen</a><a href="#五-把链路连起来看-rolldown-怎么用-oxc">五、把链路连起来看 Rolldown 怎么用 Oxc</a><a href="#版本与源码依据">版本与源码依据</a><a href="#本系列">本系列</a></aside>
+    <article class="markdown"><h1 id="09-oxc-源码细读-parser-semantic-transformer-与-minifier">09 · Oxc 源码细读：parser、semantic、transformer 与 minifier</h1>
+<h2 id="一-oxc_parser-从-parse-到-parserreturn">一、oxc_parser：从 parse() 到 ParserReturn</h2>
+<h3 id="入口链路">入口链路</h3>
+<p>公共入口非常薄：</p>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">#[inline]
+pub fn parse(self) -&gt; ParserReturn&lt;'a&gt; {
+    let Self { allocator, source_text, source_type, options, config } = self;
+    match ValidSource::from_str(source_text, source_type, allocator) {
+        Ok(source) =&gt; Source::parse_valid_source(source, options, config),
+        Err(error) =&gt; invalid_parser_return(error, source_type, allocator),
+    }
+}</code></pre></div>
+<p>它先校验源码有效性，成功交给 <code class="inline">parse_valid_source</code>，最终进入内部 <code class="inline">ParserImpl::parse_impl</code>：</p>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">fn parse_impl(source, options, config, brand_origin) -&gt; ParserReturn&lt;'a&gt; {
+    let mut parser = Self::new(source, options, config, brand_origin);
+    let mut program = parser.parse_program();
+    // ...
+}</code></pre></div>
+<h3 id="parse_program-单遍扫描的骨架">parse_program：单遍扫描的骨架</h3>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">fn parse_program(&amp;mut self) -&gt; Program&lt;'a&gt; {
+    // Initialize by moving onto the first token.
+    self.token = self.lexer.first_token();
+    let hashbang = self.parse_hashbang();
+    self.ctx |= Context::TopLevel;
+    let (directives, statements) = self.parse_directives_and_statements(false);
+    let span = Span::new(0, self.source_text.len() as u32);
+    Program::new(span, self.source_type, self.source_text, [], hashbang,
+                 directives, statements, &amp;AstBuilder::new(self.allocator()))
+}</code></pre></div>
+<p>几个细节：</p>
+<ul>
+<li><code class="inline">self.token = self.lexer.first_token()</code> —— lexer 与 parser 共享同一个当前 token，同步推进。</li>
+<li><code class="inline">Context::TopLevel</code> —— 用位标志记录解析上下文（是否允许 await、return、new.target 等）。</li>
+<li>comments 一开始传空数组 <code class="inline">[]</code>，在 <code class="inline">parse_impl</code> 末尾才从 lexer 的 <code class="inline">trivia_builder</code> 取回赋值。</li>
+</ul>
+<h3 id="parserreturn-一次解析的全部产出">ParserReturn：一次解析的全部产出</h3>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">#[non_exhaustive]
+pub struct ParserReturn&lt;'a&gt; {
+    pub program: Program&lt;'a&gt;,
+    pub module_record: ModuleRecord&lt;'a&gt;,
+    pub diagnostics: Diagnostics,
+    pub irregular_whitespaces: Box&lt;[Span]&gt;,
+    pub tokens: ArenaVec&lt;'a, Token&gt;,
+    pub fatal_error: bool,
+    pub is_flow_language: bool,
+}</code></pre></div>
+<p>注意几个设计：</p>
+<ol>
+<li><strong>即使有语法错误，AST 也是完整的</strong>。注释说 <code class="inline">program</code> "will always contain a structurally valid AST, even if there are syntax errors"——只是可能语义无效。只有 fatal error 时 program 才为空。</li>
+<li><strong>token 默认不收集</strong>。结构体泛型默认是 <code class="inline">NoTokensParserConfig</code>，<code class="inline">tokens</code> 为空。需要时传 <code class="inline">TokensParserConfig</code> 才会收集。</li>
+<li><strong>trivia 由 lexer 收集</strong>。在 parse_impl 末尾：</li>
+</ol>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">program.comments = parser.lexer.trivia_builder.comments.take_vec(&amp;parser.ast);</code></pre></div>
+<ol>
+<li><strong>节点 ID 有空洞</strong>。注释说明：Program 是 0，其他 ID 按构造顺序分配，被丢弃的节点会留下空洞；semantic analysis 会用自己紧凑的 ID 替换它们。这又是一处 parser 与 semantic 职责分离的证据。</li>
+</ol>
+<h3 id="unambiguous-唯一的-多次决策-例外">unambiguous：唯一的「多次决策」例外</h3>
+<p><code class="inline">SourceType::unambiguous()</code> 表示"先不确定是 script 还是 module"：</p>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">if source_type.is_unambiguous() {
+    if module_record.has_module_syntax {
+        program.source_type = source_type.with_module(true);
+        errors.extend(parser.lexer.deferred_module_errors.drain(..)...);
+    } else {
+        program.source_type = source_type.with_script(true);
+        errors.extend(parser.deferred_script_errors.into_iter()...);
+    }
+}</code></pre></div>
+<p>这里保存了两组"延迟错误"，解析后根据 module record 决定启用哪一组。测试里有个场景叫 <code class="inline">tokens_after_unambiguous_await_reparse</code>——<code class="inline">await /x/u; export {};</code> 这类代码需要对 token 做重解析合并，确保结果和明确 module 模式一致。这是单遍架构里为数不多的折中。</p>
+<h3 id="parser-明确不做的">parser 明确不做的</h3>
+<p>源码注释直接写明：</p>
+<blockquote>Scope binding, symbol resolution and complicated syntax errors are not done in the parser, they are delegated to the semantic analyzer.</blockquote>
+<p>所以别在 parser 里找符号表——它不在这一层。</p>
+<h2 id="二-oxc_semantic-索引化的语义层">二、oxc_semantic：索引化的语义层</h2>
+<h3 id="semantic-结构">Semantic 结构</h3>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">#[derive(Default)]
+pub struct Semantic&lt;'a&gt; {
+    source_text: &amp;'a str,
+    source_type: SourceType,
+    nodes: AstNodes&lt;'a&gt;,
+    node_count: u32,
+    scoping: Scoping,
+    classes: ClassTable&lt;'a&gt;,
+    comments: &amp;'a [Comment],
+    irregular_whitespaces: Box&lt;[Span]&gt;,
+    #[cfg(feature = "jsdoc")]
+    jsdoc: JSDocFinder&lt;'a&gt;,
+    unused_labels: Vec,
+    #[cfg(feature = "cfg")]
+    cfg: Option,
+}</code></pre></div>
+<p>通过 <code class="inline">SemanticBuilder</code> 构建：</p>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">let semantic = SemanticBuilder::new()
+    .with_build_nodes(true)
+    .build(allocator.alloc(parse.program));
+let semantic = semantic.semantic;</code></pre></div>
+<p>builder 有几个关键开关：<code class="inline">with_build_nodes</code>（是否建 parent pointers）、<code class="inline">with_cfg</code>（是否建控制流图）、<code class="inline">new_compiler()</code>（编译器场景配置）。这些都是按需启用——不需要的能力不付成本。</p>
+<h3 id="scoping-符号表的核心">Scoping：符号表的核心</h3>
+<p><code class="inline">Scoping</code> 管理四类 ID（都从 <code class="inline">oxc_syntax</code> re-export）：</p>
+<div class="table-wrap"><table><thead><tr><th>ID</th><th>指向</th></tr></thead><tbody><tr><td><code class="inline">ScopeId</code></td><td>作用域</td></tr><tr><td><code class="inline">SymbolId</code></td><td>符号</td></tr><tr><td><code class="inline">ReferenceId</code></td><td>引用</td></tr><tr><td><code class="inline">NodeId</code></td><td>AST 节点</td></tr></tbody></table></div>
+<p><code class="inline">Semantic</code> 提供的高级查询：</p>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">pub fn symbol_scope(&amp;self, symbol_id: SymbolId) -&gt; ScopeId
+pub fn symbol_references(&amp;self, id: SymbolId) -&gt; impl Iterator + '_
+pub fn symbol_declaration(&amp;self, id: SymbolId) -&gt; &amp;AstNode&lt;'a&gt;
+pub fn is_unresolved_reference(&amp;self, node_id: NodeId) -&gt; bool</code></pre></div>
+<p>这些底层都委托给 <code class="inline">Scoping</code>：<code class="inline">symbol_scope_id()</code>、<code class="inline">get_resolved_references()</code>、<code class="inline">symbol_declaration()</code>。</p>
+<p>关联关系可以概括成：</p>
+<div class="code-block"><pre><code>ScopeId  → bindings: name → SymbolId
+SymbolId → declaration NodeId
+SymbolId → ScopeId
+SymbolId → resolved ReferenceId list
+Reference → node_id → AstNode → IdentifierReference
+NodeId   → AstNode → parent pointers</code></pre></div>
+<h3 id="referenceflags-读-写-读写">ReferenceFlags：读/写/读写</h3>
+<p>引用带标志位，区分读和写：</p>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">ReferenceFlags::read()        // b = a 中的 a
+ReferenceFlags::write()       // a = 2 中的 a
+ReferenceFlags::read_write()  // a += 5、a++ 中的 a</code></pre></div>
+<p>这对 lint 和 tree shaking 都很关键——判断一个变量是否被真正使用、是否是纯写入。</p>
+<h3 id="全局引用的判断">全局引用的判断</h3>
+<p>测试里有个很好的例子：</p>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">// Promise.resolve()
+assert!(semantic.is_unresolved_reference(global_promise.id()));
+
+// function f(Promise) { Promise.resolve(); }
+assert!(!semantic.is_unresolved_reference(local_promise.id()));</code></pre></div>
+<p>同样是 <code class="inline">Promise</code>，有没有被局部绑定，判定完全不同。这是语义层相对 parser 的核心价值。</p>
+<h2 id="三-oxc_transformer-一次-walk-多-transform-分发">三、oxc_transformer：一次 walk，多 transform 分发</h2>
+<h3 id="核心入口">核心入口</h3>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">pub fn build_with_scoping(
+    mut self,
+    scoping: Scoping,
+    program: &amp;mut Program&lt;'a&gt;,
+) -&gt; TransformerReturn</code></pre></div>
+<p>流程：</p>
+<ol>
+<li>处理 JSX pragma（扫描首条语句前的注释，如 <code class="inline">/** @jsx ... */</code>）。</li>
+<li>构造 <code class="inline">TransformerImpl</code>，里面按顺序列出所有 transform。</li>
+<li>创建可复用上下文，执行遍历：</li>
+</ol>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">let mut reusable_ctx = ReusableTraverseCtx::new(self.state, scoping, allocator);
+traverse_mut_with_ctx(&amp;mut transformer, program, &amp;mut reusable_ctx);
+let (mut state, scoping) = reusable_ctx.into_state_and_scoping();</code></pre></div>
+<h3 id="transformerimpl-顺序是硬约束">TransformerImpl：顺序是硬约束</h3>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">struct TransformerImpl&lt;'a&gt; {
+    // NOTE: all callbacks must run in order.
+    x0_typescript: Option&lt;TypeScript&lt;'a&gt;&gt;,
+    decorator: Decorator&lt;'a&gt;,
+    plugins: Plugins&lt;'a&gt;,
+    x1_jsx: Jsx&lt;'a&gt;,
+    x2_es2026: ES2026&lt;'a&gt;,
+    x2_es2022: ES2022&lt;'a&gt;,
+    x2_es2021: ES2021,
+    x2_es2020: ES2020&lt;'a&gt;,
+    x2_es2019: ES2019,
+    x2_es2018: ES2018&lt;'a&gt;,
+    x2_es2017: ES2017&lt;'a&gt;,
+    x2_es2016: ES2016&lt;'a&gt;,
+    x3_es2015: ES2015&lt;'a&gt;,
+    x4_regexp: RegExp,
+    common: Common&lt;'a&gt;,
+}</code></pre></div>
+<p>前缀即执行顺序：<code class="inline">x0</code> TypeScript → <code class="inline">x1</code> JSX → <code class="inline">x2</code> ES 各版本 → <code class="inline">x3</code> ES2015 → <code class="inline">x4</code> RegExp。</p>
+<h3 id="分发示例-enter_expression">分发示例：enter_expression</h3>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">fn enter_expression(&amp;mut self, expr: &amp;mut Expression&lt;'a&gt;, ctx: &amp;mut TraverseCtx&lt;'a&gt;) {
+    self.common.enter_expression(expr, ctx);
+    if let Some(typescript) = self.x0_typescript.as_mut() {
+        typescript.enter_expression(expr, ctx);
+    }
+    self.plugins.enter_expression(expr, ctx);
+    self.x2_es2022.enter_expression(expr, ctx);
+    self.x2_es2021.enter_expression(expr, ctx);
+    self.x2_es2020.enter_expression(expr, ctx);
+    self.x2_es2018.enter_expression(expr, ctx);
+    self.x2_es2016.enter_expression(expr, ctx);
+    self.x4_regexp.enter_expression(expr, ctx);
+}</code></pre></div>
+<p>一次遍历，每到一种节点就把所有相关的 transform 按顺序调一遍。这比"每个 transform 跑一遍完整 AST"的缓存局部性更好。</p>
+<h3 id="一个顺序依赖的精彩例子-class-处理">一个顺序依赖的精彩例子：class 处理</h3>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">fn enter_class(&amp;mut self, class: &amp;mut Class&lt;'a&gt;, ctx: &amp;mut TraverseCtx&lt;'a&gt;) {
+    // Record ownership before decorators or TypeScript rewrite the class.
+    if self.x0_typescript.is_some() || matches!(ctx.state.class_transform, ...) {
+        ctx.state.record_class_lowering(class);
+    }
+    self.decorator.enter_class(class, ctx);
+    if let Some(typescript) = self.x0_typescript.as_mut() {
+        typescript.enter_class(class, ctx);
+    }
+}
+
+fn exit_class(&amp;mut self, class: &amp;mut Class&lt;'a&gt;, ctx: &amp;mut TraverseCtx&lt;'a&gt;) {
+    self.decorator.exit_class(class, ctx);
+    // Legacy decorators have taken the decorators off the fields they lowered,
+    // so TypeScript can now remove those fields if they have no initializer.
+    if let Some(typescript) = self.x0_typescript.as_mut() {
+        typescript.exit_class(class, ctx);
+    }
+    self.x2_es2022.exit_class(class, ctx);
+    // decorator 有些语句要插到 class-properties 之后
+    self.decorator.exit_class_at_end(class, ctx);
+}</code></pre></div>
+<p>这段注释把顺序依赖讲透了：</p>
+<ol>
+<li>装饰器和 TS 改写前，先记录 class 归属。</li>
+<li>legacy decorator 先摘掉 field 上的装饰器。</li>
+<li>TypeScript 才能安全删除无初始化的字段。</li>
+<li>ES2022 做 class properties lowering。</li>
+<li>decorator 最后插入必须在 class-properties 之后的语句。</li>
+</ol>
+<p>这解释了为什么 transform 顺序不能随意调整——它不是性能问题，而是语义正确性问题。</p>
+<h3 id="性能优化-exit-阶段的短路">性能优化：exit 阶段的短路</h3>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">fn exit_expression(&amp;mut self, expr: &amp;mut Expression&lt;'a&gt;, ctx: &amp;mut TraverseCtx&lt;'a&gt;) {
+    if matches!(expr,
+        Expression::ArrowFunctionExpression(_) | Expression::AwaitExpression(_)
+        | Expression::CallExpression(_) | Expression::ClassExpression(_)
+        | Expression::FunctionExpression(_) | Expression::JSXElement(_)
+        | Expression::JSXFragment(_) | Expression::YieldExpression(_)
+    ) {
+        self.exit_expression_impl(expr, ctx);
+    }
+}</code></pre></div>
+<p>注释说：</p>
+<blockquote>The exit plugins only act on these expression kinds. Keep the no-op path in the walker.</blockquote>
+<p>把类型判断放在 inline 的入口里，绝大多数表达式走 no-op 快路径，避免进入 <code class="inline">#[inline(never)]</code> 的实际处理函数。这是典型的 hot path 优化。</p>
+<h3 id="transform-后的结果">Transform 后的结果</h3>
+<div class="code-block"><div class="code-lang">rust</div><pre><code class="language-rust">pub struct TransformerReturn {
+    pub diagnostics: Diagnostics,
+    pub scoping: Scoping,   // 更新后的作用域
+    pub helpers_used: FxHashMap,
+}</code></pre></div>
+<p><code class="inline">Scoping</code> 进出 traverse context，变换过程中新增/删除的符号会同步更新——保证后续 minifier 拿到的是最新的符号表。</p>
+<h2 id="四-minifier-与-codegen">四、minifier 与 codegen</h2>
+<h3 id="oxc_minifier-oxc_mangler">oxc_minifier / oxc_mangler</h3>
+<p>minifier 操作的是同一棵 AST（变换后、语义最新的 AST），做常量折叠、死代码消除、表达式简化等；mangler 负责标识符混淆。因为符号信息来自 <code class="inline">Scoping</code>，混淆时能正确处理作用域遮蔽和引用关系，不会把不同作用域的同名变量混在一起。</p>
+<h3 id="oxc_codegen">oxc_codegen</h3>
+<p><code class="inline">oxc_codegen</code> 把优化后的 AST 打印成代码字符串，同时生成 sourcemap。它要精确处理括号、优先级、ASI（自动分号插入）等细节，还要尽量让输出对 gzip 友好（这也是 esbuild 和 Rolldown 都强调的优化点）。</p>
+<h2 id="五-把链路连起来看-rolldown-怎么用-oxc">五、把链路连起来看 Rolldown 怎么用 Oxc</h2>
+<p>回到上层：Rolldown 的 <code class="inline">ScanStage</code> 在扫描模块时调用 Oxc parser 得到 AST，<code class="inline">LinkStage</code> 的副作用分析和 tree shaking 依赖 AST 与符号信息，转换阶段调用 Oxc transformer，生成阶段调用 Oxc minifier + codegen。可以说：</p>
+<div class="code-block"><pre><code>Rolldown 负责「模块之间」（resolve / link / chunk / 跨模块优化）
+Oxc     负责「模块内部」（parse / semantic / transform / minify / codegen）</code></pre></div>
+<p>这个分工是理解两者关系的关键。</p>
+<h2 id="版本与源码依据">版本与源码依据</h2>
+<ul>
+<li>版本：<code class="inline">oxc-parser</code> 0.162.0，<code class="inline">oxc_semantic</code> / <code class="inline">oxc_transformer</code> 同仓库 main 分支</li>
+<li>关键文件：<code class="inline">crates/oxc_parser/src/lib.rs</code>、<code class="inline">crates/oxc_semantic/src/lib.rs</code>、<code class="inline">crates/oxc_transformer/src/lib.rs</code></li>
+<li>crate 目录：<code class="inline">crates/</code>（40+ 子目录）</li>
+</ul>
+<h2 id="本系列">本系列</h2>
+<ul>
+<li><strong>O1 · Oxc 架构全景</strong></li>
+<li><strong>O2 · Oxc 源码细读</strong>（本文）</li>
+</ul><div class="article-nav">
+    <a class="prev" href="../deep-dive/08-oxc-architecture.html">← 08 · Oxc：Rust 编译工具箱的架构全景</a>
+    <a class="next" href="../deep-dive/10-rolldown-architecture.html">10 · Rolldown 架构总览：Vite 8 的统一内核 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

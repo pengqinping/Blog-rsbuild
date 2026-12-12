@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Demo · 工具地图与横评实验室</title>
+<link rel="stylesheet" href="assets/demo.css">
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+</head>
+<body>
+<div id="app" class="demo-wrap" v-cloak>
+  <div class="demo-head">
+    <span class="demo-tag">工具横评 · Demo 13</span>
+    <h1>工具地图与横评实验室</h1>
+    <p class="demo-desc">先点工具看它在三层地图里的位置与依赖关系，再用八个维度给四个整机工具打分。教学模拟，用于建立选型直觉。</p>
+  </div>
+
+  <div class="panel">
+    <div class="spread">
+      <span class="label">一、工具地图：点一个工具看它的层级</span>
+      <span class="tag-pill">共 {{ tools.length }} 个</span>
+    </div>
+    <div class="row" style="margin-top:10px; flex-wrap:wrap">
+      <button v-for="t in tools" :key="t.id" :class="selected === t.id ? '' : 'ghost'" @click="selected = t.id">{{ t.name }}</button>
+    </div>
+    <div style="margin-top:14px; display:grid; grid-template-columns:repeat(3,1fr); gap:8px">
+      <div v-for="layer in layers" :key="layer.id"
+           :style="layerStyle(layer)"
+           style="border-radius:8px; padding:12px; min-height:96px">
+        <strong style="display:block; margin-bottom:6px">{{ layer.name }}</strong>
+        <div style="font-size:13px; line-height:1.7">
+          <span v-for="t in toolsByLayer(layer.id)" :key="t.id"
+                :style="chipStyle(t.id)"
+                style="display:inline-block; padding:2px 8px; margin:2px; border-radius:12px; cursor:pointer"
+                @click="selected = t.id">{{ t.name }}</span>
+        </div>
+      </div>
+    </div>
+    <div v-if="current" style="margin-top:12px; background:#f7f8fa; border-radius:8px; padding:12px">
+      <div class="spread">
+        <strong>{{ current.name }} · {{ current.layerName }}</strong>
+        <span class="badge green">{{ current.version }}</span>
+      </div>
+      <p>{{ current.desc }}</p>
+      <p class="demo-desc"><b>依赖 / 上下游：</b>{{ current.rel }}</p>
+      <p class="demo-desc"><b>一句话：</b>{{ current.oneLine }}</p>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="spread">
+      <span class="label">二、八维评分：拖动权重，看谁更适合你</span>
+      <button class="ghost" @click="resetWeights">重置权重</button>
+    </div>
+    <p class="demo-desc" style="margin:8px 0">权重范围 0–5。总分 = Σ(维度分 × 权重)。分数是教学用的相对定位，不是性能跑分。</p>
+    <table>
+      <thead><tr><th>维度</th><th>权重</th><th>Vite 8</th><th>Rsbuild 2</th><th>Webpack 5</th></tr></thead>
+      <tbody>
+        <tr v-for="d in dims" :key="d.key">
+          <td>{{ d.name }}</td>
+          <td><input type="range" min="0" max="5" v-model.number="weights[d.key]" style="width:90px"> <b>{{ weights[d.key] }}</b></td>
+          <td>{{ scores.vite[d.key] }}</td>
+          <td>{{ scores.rsbuild[d.key] }}</td>
+          <td>{{ scores.webpack[d.key] }}</td>
+        </tr>
+      </tbody>
+      <tfoot>
+        <tr style="font-weight:bold; background:#f0f6ff">
+          <td>加权总分</td><td></td>
+          <td :style="totalStyle('vite')">{{ total('vite') }}</td>
+          <td :style="totalStyle('rsbuild')">{{ total('rsbuild') }}</td>
+          <td :style="totalStyle('webpack')">{{ total('webpack') }}</td>
+        </tr>
+      </tfoot>
+    </table>
+    <div class="tip">当前最适工具：<b>{{ bestTool }}</b>。改权重时注意总分怎么变——这正是「没有最好，只有最适合」的含义。</div>
+  </div>
+
+  <div class="panel">
+    <div class="spread">
+      <span class="label">三、常见误解验证器</span>
+    </div>
+    <div class="row" style="margin-top:10px; flex-wrap:wrap">
+      <button v-for="(m, i) in myths" :key="i" :class="openMyth === i ? '' : 'ghost'" @click="openMyth = openMyth === i ? -1 : i">{{ m.q }}</button>
+    </div>
+    <div v-if="openMyth >= 0" class="hint" style="margin-top:12px; white-space:pre-line">{{ myths[openMyth].a }}</div>
+  </div>
+</div>
+
+<script>
+const { createApp, ref, computed, reactive } = Vue
+
+const LAYERS = [
+  { id: 'tool', name: '整机 / Build Tool', color: '#e8f0fe', active: '#d0e2ff' },
+  { id: 'bundler', name: '内核 / Bundler', color: '#e9f7ef', active: '#c9edd8' },
+  { id: 'compiler', name: '编译层 / Compiler', color: '#f3ebff', active: '#e6d4ff' },
+]
+
+const TOOLS = [
+  { id: 'vite', name: 'Vite', layer: 'tool', version: '8.4.2', layerName: '整机',
+    desc: '开发体验优先的整机。8 起把 dev 预构建与生产打包统一到 Rolldown 内核。',
+    rel: '生产依赖 Rolldown，转换依赖 Oxc；与 Rsbuild 是同层竞品。',
+    oneLine: '按需编译 + 原生 ESM，开发最快。' },
+  { id: 'rsbuild', name: 'Rsbuild', layer: 'tool', version: '@rsbuild/core 2.3.10', layerName: '整机',
+    desc: '基于 Rspack 的开箱即用整机，提供配置归一化、环境模型、插件与 dev server。',
+    rel: '基于 Rspack（内核）；Rspack 用 SWC 做转换。',
+    oneLine: '把最佳实践内置，兼容 Webpack 生态。' },
+  { id: 'webpack', name: 'Webpack', layer: 'tool', version: '5.113.0', layerName: '整机',
+    desc: '元老级整机，Tapable hook + compiler/compilation 模型，生态最庞大。',
+    rel: '自身即整机，配合 loader/plugin 生态；是 Rspack 的兼容目标。',
+    oneLine: '一切皆可配置，代价是复杂度。' },
+  { id: 'rollup', name: 'Rollup', layer: 'bundler', version: '4.x', layerName: '内核',
+    desc: '库打包之王，插件 API 优雅，Tree Shaking 精准。4 起 parser 换成 Rust native。',
+    rel: 'Vite 7 的生产内核；Rolldown 是它的 Rust 兼容实现。',
+    oneLine: '产物精准，适合库打包。' },
+  { id: 'esbuild', name: 'esbuild', layer: 'bundler', version: '0.28.2', layerName: '内核',
+    desc: 'Go 写的极快 bundler + transformer，内置 transform/bundle/minify。',
+    rel: 'Vite 7 及以前的预构建与转换内核；Vite 8 退为可选 peer。',
+    oneLine: 'Go 写的快内核，常被上层调用。' },
+  { id: 'rspack', name: 'Rspack', layer: 'bundler', version: '~1.x', layerName: '内核',
+    desc: '字节用 Rust 写的 Webpack 兼容内核，目标是存量项目无痛提速。',
+    rel: 'Rsbuild 的内核；转换走 SWC Next。',
+    oneLine: 'Rust 写的 Webpack，兼容优先。' },
+  { id: 'rolldown', name: 'Rolldown', layer: 'bundler', version: '1.5.0', layerName: '内核',
+    desc: 'VoidZero 的 Rust bundler，兼容 Rollup API，Vite 8 的统一内核。',
+    rel: '基于 Oxc（parser/transform/minify）；被 Vite 8 使用。',
+    oneLine: 'Rust 写的 Rollup，Vite 8 的引擎。' },
+  { id: 'oxc', name: 'Oxc', layer: 'compiler', version: 'parser 0.162.0', layerName: '编译层',
+    desc: 'Rust 写的编译工具箱：parser/semantic/transformer/minifier/codegen/linter/formatter。',
+    rel: 'Rolldown 的底座；Nuxt 用它解析；oxlint 独立使用。',
+    oneLine: '编译层工具箱，不是打包器。' },
+  { id: 'swc', name: 'SWC', layer: 'compiler', version: '—', layerName: '编译层',
+    desc: 'Rust 写的 TS/JSX 转换与压缩器，Rspack 的默认转换层。',
+    rel: 'Rspack 内置使用；Rspack 2.3 接入 SWC Next parser。',
+    oneLine: 'Rust 转换层，Rspack 的默认选择。' },
+]
+
+const DIMS = [
+  { key: 'start', name: '冷启动 / HMR' },
+  { key: 'build', name: '生产构建性能' },
+  { key: 'output', name: '产物优化' },
+  { key: 'eco', name: '生态兼容' },
+  { key: 'plugin', name: '插件开发成本（高=省事）' },
+  { key: 'migrate', name: '迁移成本（高=易迁）' },
+  { key: 'mind', name: '心智模型（高=简单）' },
+  { key: 'future', name: '长期维护' },
+]
+
+const SCORES = {
+  vite:    { start:5, build:5, output:4, eco:4, plugin:4, migrate:4, mind:5, future:5 },
+  rsbuild: { start:4, build:5, output:5, eco:4, plugin:4, migrate:5, mind:4, future:4 },
+  webpack: { start:2, build:3, output:5, eco:5, plugin:2, migrate:2, mind:2, future:4 },
+}
+
+const MYTHS = [
+  { q: 'Vite 用了 Rsbuild？', a: '没有。Vite 与 Rsbuild 是同层整机，是竞品/替代关系。\nVite 8 内核是 Rolldown，Vite 7 及以前是 Rollup + esbuild，都没有 Rsbuild。\n如果在项目里同时看到两者，那是项目自己引入了两套构建链（如 Vant CLI）。' },
+  { q: 'powered by Rspack = 基于 Rsbuild？', a: '反了。Rsbuild 才是基于 Rspack 的那一个。\nRspack 是 bundler 内核，Rsbuild 是站在它上面的整机。\n很多项目写着 powered by Rspack，只是用了内核，跟 Rsbuild 无关。' },
+  { q: 'Oxc 是打包工具？', a: '不是。Oxc 是编译层工具集合，没有 bundler 能力。\n它提供 parser / semantic / transformer / minifier 等 crate，\n需要 Rolldown 这样的内核把模块拼起来。' },
+  { q: 'Rollup 4 还用 acorn？', a: '不用了。Rollup 4 把 parser 换成 Rust native，运行时依赖只剩 @types/estree。\nacorn / acornInjectPlugin 选项已移除，magic-string 被打包进发布产物。' },
+]
+
+createApp({
+  setup() {
+    const tools = TOOLS
+    const layers = LAYERS
+    const dims = DIMS
+    const scores = SCORES
+    const myths = MYTHS
+    const selected = ref('vite')
+    const openMyth = ref(0)
+
+    const current = computed(() => tools.find(t => t.id === selected.value))
+    const toolsByLayer = (lid) => tools.filter(t => t.layer === lid)
+    const layerStyle = (layer) => {
+      const has = toolsByLayer(layer.id).some(t => t.id === selected.value)
+      return { background: has ? layer.active : layer.color }
+    }
+    const chipStyle = (id) => ({
+      background: id === selected.value ? '#2f5fa8' : '#fff',
+      color: id === selected.value ? '#fff' : '#333',
+      fontWeight: id === selected.value ? 'bold' : 'normal',
+    })
+
+    const defaultWeights = { start:3, build:4, output:4, eco:3, plugin:2, migrate:2, mind:3, future:3 }
+    const weights = reactive({ ...defaultWeights })
+    const resetWeights = () => { Object.keys(defaultWeights).forEach(k => weights[k] = defaultWeights[k]) }
+    const total = (tool) => dims.reduce((sum, d) => sum + scores[tool][d.key] * weights[d.key], 0)
+    const maxTotal = computed(() => Math.max(...['vite','rsbuild','webpack'].map(total)))
+    const totalStyle = (tool) => total(tool) === maxTotal.value
+      ? { color: '#11844a', fontWeight: 'bold' } : {}
+    const bestTool = computed(() => {
+      const names = { vite: 'Vite 8', rsbuild: 'Rsbuild 2', webpack: 'Webpack 5' }
+      return names[['vite','rsbuild','webpack'].reduce((a, b) => total(a) >= total(b) ? a : b)]
+    })
+
+    return {
+      tools, layers, dims, scores, myths, selected, openMyth, current,
+      toolsByLayer, layerStyle, chipStyle, weights, resetWeights, total, totalStyle, bestTool,
+    }
+  }
+}).mount('#app')
+</script>
+</body>
+</html>

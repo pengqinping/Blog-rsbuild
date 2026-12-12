@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="面对一大堆名字相近的工具，最容易犯的错是把它们当成同一类东西互相比较。本文先给出 compiler / bundler / build tool 的三层模型，再把八个代表工具逐一落位，讲清依赖与替代关系，并纠正几个最常见的误解——比如「Vite 用了 Rsbuild」「powered by Rspack 就是基于 Rsbuild」。这是后面所有横评与源码深挖的坐标系。">
+<title>01 · 一张地图看清前端构建工具生态 · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../comparison/index.html">代表工具横评</a> / 01 · 一张地图看清前端构建工具生态</div>
+  <div class="article-head">
+    <span class="badge green">对比</span>
+    <h1>01 · 一张地图看清前端构建工具生态</h1>
+    <p class="digest">面对一大堆名字相近的工具，最容易犯的错是把它们当成同一类东西互相比较。本文先给出 compiler / bundler / build tool 的三层模型，再把八个代表工具逐一落位，讲清依赖与替代关系，并纠正几个最常见的误解——比如「Vite 用了 Rsbuild」「powered by Rspack 就是基于 Rsbuild」。这是后面所有横评与源码深挖的坐标系。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#为什么需要先画地图">为什么需要先画地图</a><a href="#三层模型-compiler-bundler-build-tool">三层模型：compiler、bundler、build tool</a><a href="#八个工具逐一落位">八个工具逐一落位</a><a href="#编译层">编译层</a><a href="#内核层">内核层</a><a href="#整机层">整机层</a><a href="#依赖关系-谁基于谁">依赖关系：谁基于谁</a><a href="#三个最常见的误解">三个最常见的误解</a><a href="#误解一-vite-用了-rsbuild">误解一：「Vite 用了 Rsbuild」</a><a href="#误解二-powered-by-rspack-就是基于-rsbuild">误解二：「powered by Rspack 就是基于 Rsbuild」</a><a href="#误解三-oxc-是一个打包工具">误解三：「Oxc 是一个打包工具」</a><a href="#用一句话记住每个工具">用一句话记住每个工具</a><a href="#怎么读接下来的内容">怎么读接下来的内容</a><a href="#本卷文章">本卷文章</a></aside>
+    <article class="markdown"><h1 id="01-一张地图看清前端构建工具生态">01 · 一张地图看清前端构建工具生态</h1>
+<h2 id="为什么需要先画地图">为什么需要先画地图</h2>
+<p>前端构建领域的名字实在太容易混淆了：esbuild、Rollup、Vite、Webpack、Rspack、Rsbuild、Rolldown、Oxc、Rslib、Rspress……它们经常被放在同一句话里讨论，但<strong>并不处在同一个抽象层</strong>。</p>
+<p>把这批工具直接两两对比，就像拿「发动机」「整车」「4S 店」比谁更快——问题本身就问错了。真正有效的做法是先分层，再在层内比较。</p>
+<h2 id="三层模型-compiler-bundler-build-tool">三层模型：compiler、bundler、build tool</h2>
+<p>先看一张分层图（从下往上，越往上越靠近使用者）：</p>
+<div class="code-block"><pre><code>┌─────────────────────────────────────────────────────┐
+│  整机 / Build Tool  ——  面向用户，管开发体验与流程      │
+│  Vite · Rsbuild · Webpack · Rspress · Rslib          │
+├─────────────────────────────────────────────────────┤
+│  内核 / Bundler  ——  真正做打包、拆分、代码生成        │
+│  Rollup · esbuild · Rspack · Rolldown                │
+├─────────────────────────────────────────────────────┤
+│  编译层 / Compiler  ——  解析源码、AST、转换、压缩       │
+│  Oxc · SWC · Babel · Lightning CSS · PostCSS         │
+└─────────────────────────────────────────────────────┘</code></pre></div>
+<p>三层的职责边界：</p>
+<div class="table-wrap"><table><thead><tr><th>层</th><th>输入</th><th>输出</th><th>关心什么</th><th>代表</th></tr></thead><tbody><tr><td><strong>编译层</strong></td><td>单个源文件字符串</td><td>AST / 转换后的代码</td><td>语法、作用域、语法降级、压缩</td><td>Oxc、SWC、Babel</td></tr><tr><td><strong>内核层</strong></td><td>模块图入口</td><td>chunk / bundle</td><td>依赖解析、Tree Shaking、分包、hash</td><td>Rollup、esbuild、Rspack、Rolldown</td></tr><tr><td><strong>整机层</strong></td><td>项目配置</td><td>dev server + 生产产物</td><td>开发体验、插件生态、配置体系、HMR</td><td>Vite、Rsbuild、Webpack</td></tr></tbody></table></div>
+<p>一个关键判断：<strong>上层可以调用下层，下层通常不知道上层存在</strong>。Vite 调用 Rolldown，但 Rolldown 不依赖 Vite；Rsbuild 调用 Rspack，但 Rspack 不依赖 Rsbuild。</p>
+<h2 id="八个工具逐一落位">八个工具逐一落位</h2>
+<h3 id="编译层">编译层</h3>
+<p><strong>Oxc</strong> —— Rust 写的高性能 JS/TS 工具集合，属于 VoidZero 的统一工具链愿景。它不是一个 bundler，而是一组可组合的 crate：<code class="inline">oxc_parser</code>（解析）、<code class="inline">oxc_semantic</code>（作用域/引用分析）、<code class="inline">oxc_transformer</code>（语法降级）、<code class="inline">oxc_minifier</code>（压缩）、<code class="inline">oxc_codegen</code>（生成）、<code class="inline">oxc_linter</code>、<code class="inline">oxc_formatter</code>。它同时是 Rolldown 的 parser / transformer / minifier，也被 Nuxt 用于解析。当前 <code class="inline">oxc-parser</code> 版本是 <strong>0.162.0</strong>。</p>
+<h3 id="内核层">内核层</h3>
+<p><strong>esbuild</strong> — Go 写的 "extremely fast bundler"，内置 transform / bundle / minify。它不是完整构建工具（只有很轻的 <code class="inline">serve</code> / <code class="inline">watch</code>），通常被上层当内核调用。Vite 7 及以前用它做依赖预构建与 TS/JSX 转换。</p>
+<p><strong>Rollup</strong> — JS 写的 bundler，插件 API 优雅、Tree Shaking 精准，长期是库打包的事实标准，也是 Vite 7 及以前的生产内核。Rollup 4 有个关键变化：parser 换成 Rust native（<code class="inline">oxc</code> 系），运行时依赖只剩 <code class="inline">@types/estree</code>。</p>
+<p><strong>Rspack</strong> — 字节 web-infra-dev 团队用 Rust 写的 bundler，核心目标是<strong>兼容 Webpack 生态</strong>（loader / plugin / 配置尽量对齐），性能大幅提升。它处在内核层。</p>
+<p><strong>Rolldown</strong> — VoidZero 的 Rust bundler，主打<strong>兼容 Rollup API</strong>，是 Vite 8 的统一内核。当前版本 <strong>1.5.0</strong>。它把模块加载、链接、代码生成都放进 Rust，底层复用 Oxc。</p>
+<h3 id="整机层">整机层</h3>
+<p><strong>Webpack</strong> — 元老级整机，配置最灵活、生态最庞大，也最复杂。当前 <strong>5.113.0</strong>。它的 compiler / compilation / Tapable 模型是很多后来者的参照系。</p>
+<p><strong>Vite</strong> — 开发体验优先的整机。Vite 8（当前 <strong>8.4.2</strong>）完成了一次历史性迁移：把过去的 esbuild + Rollup 双内核合并成 Rolldown 单内核，esbuild 退为可选 peer。</p>
+<p><strong>Rsbuild</strong> — 字节 web-infra-dev 基于 Rspack 封装的整机，提供开箱即用的配置、插件系统与 dev server。它<strong>不是</strong> Rspack 的别名，而是站在 Rspack 肩膀上的上层工具。当前 <code class="inline">@rsbuild/core</code> <strong>2.3.10</strong>。</p>
+<h2 id="依赖关系-谁基于谁">依赖关系：谁基于谁</h2>
+<p>把上面这些点连成线，依赖关系是这样的：</p>
+<div class="code-block"><pre><code>Webpack ──────────────┐
+                      │ (生态兼容)
+Rspack ◄── Rsbuild ───┤
+                      │
+Rollup ──► Rolldown ◄─┤
+   │           │      │
+   │           ▼      │
+   │         Vite 8 ──┘
+   │
+Vite 7 (Rollup + esbuild)
+
+Oxc ──► Rolldown ──► Vite 8   (parser / transform / minify)</code></pre></div>
+<p>几条必须记牢的线：</p>
+<ul>
+<li><strong>Rsbuild 基于 Rspack</strong>：Rsbuild 是整机，Rspack 是它的内核。</li>
+<li><strong>Vite 8 基于 Rolldown</strong>：Rolldown 统一了 Vite 的 dev 预构建与生产打包。</li>
+<li><strong>Rolldown 基于 Oxc</strong>：Oxc 提供 parser、transformer、minifier。</li>
+<li><strong>Rollup 4 也用 Rust parser</strong>：但它是独立演进，跟 Rolldown 不是同一套代码。</li>
+<li><strong>Rspack 与 Webpack 是兼容关系</strong>：Rspack 努力对齐 Webpack 的 loader/plugin API，而非依赖 Webpack 运行。</li>
+</ul>
+<h2 id="三个最常见的误解">三个最常见的误解</h2>
+<h3 id="误解一-vite-用了-rsbuild">误解一：「Vite 用了 Rsbuild」</h3>
+<p>没有。Vite 与 Rsbuild 是<strong>同层整机</strong>，是竞品/替代关系。Vite 8 的内核是 Rolldown，Vite 7 及以前是 Rollup + esbuild，两条链里都没有 Rsbuild。你在一个项目里同时看到两者，通常是项目自己引入了两套构建链（例如 Vant CLI：组件库用 Vite、文档站用 Rsbuild），不是 Vite 调用了 Rsbuild。</p>
+<h3 id="误解二-powered-by-rspack-就是基于-rsbuild">误解二：「powered by Rspack 就是基于 Rsbuild」</h3>
+<p>反了。Rsbuild 才是基于 Rspack 的那一个。很多项目写着 "powered by Rspack"（如 Rsdoctor、Re.Pack），只是用了 Rspack 这个内核，跟 Rsbuild 无关。Rspack 是 bundler，Rsbuild 是构建工具，这是两个层级。</p>
+<h3 id="误解三-oxc-是一个打包工具">误解三：「Oxc 是一个打包工具」</h3>
+<p>不是。Oxc 是<strong>编译层工具集合</strong>，没有 bundler 能力。它需要 Rolldown 这样的内核把模块拼起来。把它和 Vite/Rsbuild 放在一起比「谁打包快」，同样是错误的层级比较。</p>
+<h2 id="用一句话记住每个工具">用一句话记住每个工具</h2>
+<div class="table-wrap"><table><thead><tr><th>工具</th><th>一句话定位</th></tr></thead><tbody><tr><td>Oxc</td><td>Rust 写的 JS/TS 编译工具箱（解析/转换/压缩/lint/format）</td></tr><tr><td>esbuild</td><td>Go 写的快bundler + transformer，常被当内核</td></tr><tr><td>Rollup</td><td>JS 写的库打包之王，插件 API 优雅，Vite 7 的生产内核</td></tr><tr><td>Rspack</td><td>Rust 写的 Webpack 兼容内核</td></tr><tr><td>Rolldown</td><td>Rust 写的 Rollup 兼容内核，Vite 8 的统一内核</td></tr><tr><td>Vite</td><td>开发体验优先的整机，8 起统一到 Rolldown</td></tr><tr><td>Rsbuild</td><td>基于 Rspack 的开箱即用整机</td></tr><tr><td>Webpack</td><td>生态最庞大的元老整机，兼容性的参照系</td></tr></tbody></table></div>
+<h2 id="怎么读接下来的内容">怎么读接下来的内容</h2>
+<p>理解了这个三层地图，后面两类文章就有了坐标系：</p>
+<ul>
+<li><strong>横向对比</strong>（本卷后续）：在每一层内部建立比较维度，回答「什么时候选谁」。</li>
+<li><strong>源码深挖</strong>（下一卷）：逐层钻进去——esbuild / Rollup / Vite 讲整机与内核的协作，Oxc 讲编译层，Rolldown 讲新内核，Webpack 讲兼容参照系。</li>
+</ul>
+<p>配套的交互 Demo 可以让你把八个工具拖进这张地图，实时看到它们的层级、依赖与替代关系。</p>
+<h2 id="本卷文章">本卷文章</h2>
+<ol>
+<li><strong>一张地图看清前端构建工具生态</strong>（本文）</li>
+<li><strong>横评的八个维度</strong>：怎么选适合自己的工具</li>
+<li><strong>Rust 内核三巨头</strong>：Rspack、Rolldown、Oxc 的架构对比</li>
+<li><strong>整机对比</strong>：Vite 8、Rsbuild 2 与 Webpack 5</li>
+</ol><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · 工具地图与八维评分交互实验室</h2><a class="demo-open" href="../demos/13-comparison-lab.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/13-comparison-lab.html" title="工具地图与八维评分交互实验室" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <span></span>
+    <a class="next" href="../comparison/02-dimensions.html">02 · 横评的八个维度：怎么选适合自己的工具 →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>
