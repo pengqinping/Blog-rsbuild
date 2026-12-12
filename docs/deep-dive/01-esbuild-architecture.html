@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="esbuild 常被简单总结为&quot;用 Go 写的、很快的打包器&quot;，但这解释不了它为什么快。本文从官方架构文档和 bundler.go 的真实代码出发，讲清它的设计原则、四种 API 入口，以及 ScanBundle → Compile 这条所有能力共享的流水线。读完你会知道 esbuild 的内核边界在哪里。">
+<title>01 · esbuild：设计原则与两阶段流水线 · 前端构建体系指南</title>
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html"><span class="logo">FB</span><span>前端构建体系指南</span></a>
+  <nav>
+    <a href="../index.html">首页</a>
+    <a href="../foundation/index.html">体系概览</a><a href="../comparison/index.html">工具横评</a><a href="../deep-dive/index.html">工具深挖</a>
+  </nav>
+</header>
+<main class="article">
+  <div class="breadcrumb"><a href="../index.html">首页</a> / <a href="../deep-dive/index.html">工具深度解析</a> / 01 · esbuild：设计原则与两阶段流水线</div>
+  <div class="article-head">
+    <span class="badge dark">源码</span>
+    <h1>01 · esbuild：设计原则与两阶段流水线</h1>
+    <p class="digest">esbuild 常被简单总结为&quot;用 Go 写的、很快的打包器&quot;，但这解释不了它为什么快。本文从官方架构文档和 bundler.go 的真实代码出发，讲清它的设计原则、四种 API 入口，以及 ScanBundle → Compile 这条所有能力共享的流水线。读完你会知道 esbuild 的内核边界在哪里。</p>
+  </div>
+  <div class="article-layout">
+    <aside class="toc"><div class="toc-title">目录</div><a href="#一句话定位">一句话定位</a><a href="#为什么快-写进架构文档的三条原则">为什么快：写进架构文档的三条原则</a><a href="#四种入口-同一条内核">四种入口，同一条内核</a><a href="#两阶段流水线-scan-与-compile">两阶段流水线：Scan 与 Compile</a><a href="#扫描阶段-并行-worklist">扫描阶段：并行 worklist</a><a href="#bundle-是一个中间产物-不是最终输出">Bundle 是一个中间产物，不是最终输出</a><a href="#源码地图-先读哪几个文件">源码地图：先读哪几个文件</a><a href="#它在构建体系里的位置">它在构建体系里的位置</a><a href="#下一篇">下一篇</a></aside>
+    <article class="markdown"><h1 id="01-esbuild-设计原则与两阶段流水线">01 · esbuild：设计原则与两阶段流水线</h1>
+<h2 id="一句话定位">一句话定位</h2>
+<p>esbuild 仓库 README 的原话是：</p>
+<blockquote>An extremely fast bundler for the web</blockquote>
+<p>本文依据的版本是 <strong>0.28.2</strong>（仓库 <code class="inline">version.txt</code>），作者 Evan Wallace，仓库 <code class="inline">evanw/esbuild</code>，Go 编写，MIT 协议。它把三件事做进同一个二进制：</p>
+<div class="table-wrap"><table><thead><tr><th>能力</th><th>对应入口</th><th>说明</th></tr></thead><tbody><tr><td>Bundle</td><td><code class="inline">build</code> / CLI</td><td>输入入口文件，输出 bundle 与 chunk</td></tr><tr><td>Transform</td><td><code class="inline">transform</code></td><td>输入一段字符串，输出转换后的代码，不读磁盘</td></tr><tr><td>Minify</td><td><code class="inline">minify</code> 选项</td><td>压缩 JS / CSS，包含符号重命名</td></tr></tbody></table></div>
+<p>它有 <code class="inline">serve</code>、<code class="inline">watch</code> 和插件 API，但<strong>没有配置文件约定、HMR、框架插件生态</strong>。用体系概览里的说法：esbuild 是<strong>内核</strong>，不是整机。它能被 Vite 这类整机当成发动机，但你自己拿它做完整开发工作流会缺很多东西。</p>
+<h2 id="为什么快-写进架构文档的三条原则">为什么快：写进架构文档的三条原则</h2>
+<p><code class="inline">docs/architecture.md</code> 开头直接列了设计原则，这几条比"因为用了 Go"更接近答案：</p>
+<p><strong>1. Maximize parallelism（最大化并行）</strong></p>
+<blockquote>Most of the time should be spent doing fully parallelizable work.</blockquote>
+<p>文档甚至给了验证方法：<code class="inline">--trace=[file]</code> 生成 trace，再用 <code class="inline">go tool trace [file]</code> 看 CPU 时间花在哪。后面你会看到：文件解析、模块 resolve、源文件打印、chunk 生成、sourcemap 拼接、输出文件写盘，全都是 goroutine 并行的。</p>
+<p><strong>2. Avoid doing unnecessary work（不做无用功）</strong></p>
+<p>传统工具链里常见一种浪费：工具 A 把 AST 打印成 JS 字符串，工具 B 再把它解析回 AST。esbuild 让各阶段共享同一套数据结构，避免中间代码的写出与读回。</p>
+<p><strong>3. Transparently support both ES6 and CommonJS</strong></p>
+<p>两种模块体系在同一条管线里共存：ESM 走作用域提升，CJS 走 wrapper 模拟 Node 的模块包装。代价是 linker 更复杂，收益是不要求生态统一迁移。</p>
+<p>把这三原则翻译成实现层的取舍，还有几条很关键：</p>
+<ul>
+<li><strong>parser 只有两遍</strong>。源码注释写得很直白：<em>So many things have been put in so few passes because we want to minimize the number of full-tree passes to improve performance.</em></li>
+<li><strong>lexer 按需取 token</strong>，不预先把整个文件 tokenize。因为 <code class="inline">/</code> 是除号还是正则开头、<code class="inline">&lt;</code> 是小于号还是 JSX 开始，都依赖语义上下文；只有 TypeScript 类型参数需要任意前瞻，集中在 <code class="inline">trySkipTypeScript*WithBacktracking()</code> 里。</li>
+<li><strong>输出文件 hash 比对后跳过写盘</strong>，dev server 短时间内复用最近一次构建结果（250ms），减少重复劳动。</li>
+<li><strong>sourcemap 以 chunk 为单位并行生成</strong>，最后再 rebase 拼接，而不是等所有文件串行产出。</li>
+</ul>
+<p>所以准确说法是：<strong>Go 提供了低成本的并行原语，但快主要来自"把流程设计成能并行、并且少做遍历"</strong>。换一门语言照搬 webpack 的 pass 结构，拿不到同样的结果。</p>
+<h2 id="四种入口-同一条内核">四种入口，同一条内核</h2>
+<p>esbuild 的公开入口看着很多，实际上都汇聚到同一条管线上。</p>
+<div class="table-wrap"><table><thead><tr><th>入口</th><th>文件</th><th>特点</th></tr></thead><tbody><tr><td>CLI</td><td><code class="inline">cmd/esbuild/main.go</code>、<code class="inline">pkg/cli/cli_impl.go</code></td><td>命令行参数解析，调用 API</td></tr><tr><td>JS / Go Build API</td><td><code class="inline">pkg/api/api_impl.go</code></td><td><code class="inline">contextImpl</code> → <code class="inline">Rebuild</code> → <code class="inline">rebuildImpl</code></td></tr><tr><td>Transform API</td><td>同上</td><td>用 <code class="inline">fs.MockFS</code> 把输入当成单个 stdin 文件</td></tr><tr><td>Context API</td><td>同上</td><td><code class="inline">Watch</code> / <code class="inline">Cancel</code> / <code class="inline">Dispose</code> / <code class="inline">Rebuild</code> 复用同一个上下文</td></tr></tbody></table></div>
+<p>Build 路径的核心代码在 <code class="inline">rebuildImpl()</code> 里，只有两步：</p>
+<div class="code-block"><div class="code-lang">go</div><pre><code class="language-go">bundle := bundler.ScanBundle(
+    config.BuildCall,
+    log,
+    realFS,
+    args.caches,
+    args.entryPoints,
+    args.options,
+    timer,
+)
+watchData = realFS.WatchData()
+
+if !log.HasErrors() {
+    results, metafile = bundle.Compile(log, timer, result.MangleCache, linker.Link)
+}</code></pre></div>
+<p>Transform 路径也走这两个函数，只是参数换了：</p>
+<div class="code-block"><div class="code-lang">go</div><pre><code class="language-go">mockFS := fs.MockFS(make(map[string]string), fs.MockUnix, "/")
+bundle := bundler.ScanBundle(config.TransformCall, log, mockFS, caches, nil, options, timer)
+results, _ = bundle.Compile(log, timer, mangleCache, linker.Link)</code></pre></div>
+<p>区别是 <code class="inline">config.TransformCall</code>、<code class="inline">MockFS</code>、无入口点、结果不落盘。<strong>所以 <code class="inline">transform</code> 不是另一套简化转换器，它就是 bundle 流程的一个特例</strong>。</p>
+<p>插件 hook 也挂在这条链上：<code class="inline">onStart</code> 在扫描开始前并行执行，<code class="inline">onResolve</code> 决定模块路径，<code class="inline">onLoad</code> 提供模块内容，<code class="inline">onEnd</code> 在输出写盘后执行，<code class="inline">onDispose</code> 在 context 销毁时执行。注意 esbuild 的插件是<strong>进程级 Go 回调</strong>，和 Vite / Rsbuild 那种"配置文件里声明、按构建生命周期触发"的插件不是一种东西——但它们解决的都是同一件事：把宿主的能力开个口子给用户。</p>
+<h2 id="两阶段流水线-scan-与-compile">两阶段流水线：Scan 与 Compile</h2>
+<p><code class="inline">internal/bundler/bundler.go</code> 开头的注释定义了整个架构：</p>
+<div class="code-block"><div class="code-lang">go</div><pre><code class="language-go">// The bundler is the core of the "build" and "transform" API calls. Each
+// operation has two phases. The first phase scans the module graph, and is
+// represented by the "ScanBundle" function. The second phase generates the
+// output files from the module graph, and is implemented by the "Compile"
+// function.</code></pre></div>
+<p>画成流程：</p>
+<div class="code-block"><pre><code>Build / Transform
+      │
+      ▼
+ScanBundle()                     扫描阶段：发现模块
+  ├─ applyOptionDefaults
+  ├─ onStart 插件（goroutine 并行）
+  ├─ NewResolver + scanner 初始化
+  ├─ 并行 parse runtime 文件
+  ├─ preprocessInjectedFiles
+  ├─ addEntryPoints（并行 onResolve）
+  ├─ scanAllDependencies（worklist + resultChannel）
+  ├─ processScannedFiles（TLA 校验、CSS stub、资源文件）
+      │
+      ▼
+   Bundle{ fs, res, files, entryPoints, uniqueKeyPrefix, options }
+      │
+      ▼
+Compile()                        编译阶段：产出文件
+  ├─ linker.Link
+  │    ├─ CloneLinkerGraph
+  │    ├─ scanImportsAndExports（六步）
+  │    ├─ treeShakingAndCodeSplitting
+  │    ├─ computeChunks / computeCrossChunkDependencies
+  │    ├─ mangleProps / mangleLocalCSS
+  │    └─ generateChunksInParallel
+  └─ OutputFiles[]（含 sourcemap 与 metafile）</code></pre></div>
+<h3 id="扫描阶段-并行-worklist">扫描阶段：并行 worklist</h3>
+<p><code class="inline">ScanBundle</code> 是一个并行 worklist 算法：从入口点开始，每个文件在独立 goroutine 里被解析成 AST；如果 AST 里有 <code class="inline">import</code> / <code class="inline">import()</code> / <code class="inline">require()</code>，就把新文件加入 worklist；直到 worklist 为空。</p>
+<p>几个实现细节值得品：</p>
+<p><strong>结果汇总用 channel。</strong> <code class="inline">scanner</code> 持有 <code class="inline">resultChannel chan parseResult</code> 和 <code class="inline">remaining int</code>，主 goroutine 不断消费：</p>
+<div class="code-block"><div class="code-lang">go</div><pre><code class="language-go">for s.remaining &gt; 0 {
+    if s.options.CancelFlag.DidCancel() {
+        return
+    }
+    result := &lt;-s.resultChannel
+    s.remaining--
+    // 从 AST 里取 import records，继续解析依赖
+}</code></pre></div>
+<p><strong>resolve 放在 parse goroutine 里。</strong> 源码注释说明了原因：</p>
+<div class="code-block"><div class="code-lang">go</div><pre><code class="language-go">// Run the resolver on the parse thread so it's not run on the main thread.
+// That way the main thread isn't blocked if the resolver takes a while.</code></pre></div>
+<p><strong>插件点在扫描期间生效。</strong> <code class="inline">parseFile()</code> 根据 loader 分派：</p>
+<div class="code-block"><div class="code-lang">go</div><pre><code class="language-go">switch loader {
+case config.LoaderJS, config.LoaderJSX, config.LoaderTS, config.LoaderTSX:
+    ast, ok := args.caches.JSCache.Parse(...)
+case config.LoaderCSS, config.LoaderGlobalCSS, config.LoaderLocalCSS:
+    ast := args.caches.CSSCache.Parse(...)
+case config.LoaderJSON:
+    expr, ok := args.caches.JSONCache.Parse(...)
+    ast := js_parser.LazyExportAST(...)
+case config.LoaderText, config.LoaderBase64, config.LoaderBinary,
+     config.LoaderDataURL, config.LoaderFile, config.LoaderCopy:
+    // 构造虚拟 JS AST 或 CopyRepr
+}</code></pre></div>
+<p><code class="inline">onResolve</code> 按顺序尝试插件，没有命中才走默认 resolver；<code class="inline">onLoad</code> 同理，没有插件给内容才读文件系统。同一个文件里相同的 import 会被 <code class="inline">resolverCache</code> 去重。</p>
+<h3 id="bundle-是一个中间产物-不是最终输出">Bundle 是一个中间产物，不是最终输出</h3>
+<p>扫描结束后返回的结构体很精简：</p>
+<div class="code-block"><div class="code-lang">go</div><pre><code class="language-go">type Bundle struct {
+    uniqueKeyPrefix string
+    fs fs.FS
+    res *resolver.Resolver
+    files []scannerFile
+    entryPoints []graph.EntryPoint
+    options config.Options
+}</code></pre></div>
+<p>注意 <code class="inline">uniqueKeyPrefix</code>：每次构建随机生成，作为 chunk 在 link 阶段的临时标识。因为最终文件名带内容 hash，而 hash 又依赖 chunk 之间的引用关系，所以必须先用一个临时 key 把关系建起来，最后再统一替换成真实路径。这是个很漂亮的"先连线、后编号"解法，下一篇会细讲。</p>
+<h2 id="源码地图-先读哪几个文件">源码地图：先读哪几个文件</h2>
+<div class="table-wrap"><table><thead><tr><th>路径</th><th>职责</th></tr></thead><tbody><tr><td><code class="inline">docs/architecture.md</code></td><td><strong>官方架构文档，先读它</strong>；设计原则、两阶段、tree shaking、code splitting、minify 都在这</td></tr><tr><td><code class="inline">internal/bundler/bundler.go</code></td><td><code class="inline">ScanBundle</code>、<code class="inline">Bundle.Compile</code>、<code class="inline">parseFile</code>、插件调用点</td></tr><tr><td><code class="inline">internal/js_lexer/</code></td><td>JS token；按需前瞻，不预先全量 tokenize</td></tr><tr><td><code class="inline">internal/js_parser/js_parser.go</code></td><td>两遍 parser：建 AST / 绑符号；TS、JSX、常量折叠</td></tr><tr><td><code class="inline">internal/js_ast/</code>、<code class="inline">internal/ast/</code></td><td>AST 节点、scope、symbol、part、import record</td></tr><tr><td><code class="inline">internal/js_printer/</code></td><td>AST → 源码字符串；括号、缩进、sourcemap chunk</td></tr><tr><td><code class="inline">internal/linker/linker.go</code></td><td>模块链接、tree shaking、code splitting、hash 与路径替换</td></tr><tr><td><code class="inline">internal/css_lexer/</code>、<code class="inline">css_parser/</code>、<code class="inline">css_ast/</code>、<code class="inline">css_printer/</code></td><td>CSS 侧的对应实现</td></tr><tr><td><code class="inline">internal/resolver/</code>、<code class="inline">internal/fs/</code>、<code class="inline">internal/graph/</code></td><td>模块解析、文件系统抽象、模块图</td></tr><tr><td><code class="inline">internal/renamer/</code>、<code class="inline">internal/sourcemap/</code></td><td>符号重命名、VLQ sourcemap</td></tr><tr><td><code class="inline">pkg/api/api_impl.go</code></td><td>Build / Transform / Context / Watch 的公开 API 实现</td></tr><tr><td><code class="inline">cmd/esbuild/</code>、<code class="inline">pkg/cli/</code></td><td>CLI 与 service 桥接</td></tr></tbody></table></div>
+<p>推荐阅读顺序：<code class="inline">architecture.md</code> → <code class="inline">bundler.go</code> 的 <code class="inline">ScanBundle</code> → <code class="inline">js_parser.go</code> 开头关于两遍的注释 → <code class="inline">linker.go</code> 的 <code class="inline">Link</code> → <code class="inline">api_impl.go</code> 的 <code class="inline">rebuildImpl</code>。不要一开始就扎进 <code class="inline">js_parser.go</code> 的具体语法分支，那个文件很大，没有全局视角很容易迷路。</p>
+<h2 id="它在构建体系里的位置">它在构建体系里的位置</h2>
+<p>回到你已经在体系概览里建立的分层：</p>
+<ul>
+<li><strong>Vite 7 及以前</strong>：esbuild 负责依赖预构建与 TS / JSX 转换，生产打包交给 Rollup。</li>
+<li><strong>Vite 8</strong>：换用 Rolldown（bundler）+ Oxc（parser / transformer），esbuild 不再是核心。</li>
+<li><strong>Rsbuild</strong>：基于 Rspack，脚本转换走 <code class="inline">builtin:swc-loader</code>，与 esbuild 是两条独立技术栈。</li>
+<li><strong>同一个项目里两条链并存</strong>很常见（例如 Vant CLI：组件库用 Vite，文档站用 Rsbuild），这不构成"谁用了谁"的关系。</li>
+</ul>
+<h2 id="下一篇">下一篇</h2>
+<p>这篇讲的是骨架：为什么这样设计、入口怎么汇聚、扫描和编译怎么分。下一篇进源码细节：parser 的两遍分别做什么、tree shaking 为什么以 part 为单位、code splitting 怎么处理跨 chunk 的 hash 与副作用，以及 printer 为什么按文件并行打印。</p>
+<p>配套 Demo 在下面，可以先把 <code class="inline">transform</code> 和 <code class="inline">bundle</code> 两种模式各走一遍，再读源码会更 concretely。</p><section class="demo-section">
+    <div class="demo-head"><h2>动手试试 · esbuild 流水线实验室：走一遍 scan 与 compile</h2><a class="demo-open" href="../demos/10-esbuild-lab.html" target="_blank" rel="noopener">全屏打开 ↗</a></div>
+    <iframe class="demo-frame" src="../demos/10-esbuild-lab.html" title="esbuild 流水线实验室：走一遍 scan 与 compile" loading="lazy"></iframe>
+    <p class="demo-tip">这是一个可以直接点击、输入的真实交互页面。</p>
+  </section><div class="article-nav">
+    <span></span>
+    <a class="next" href="../deep-dive/02-esbuild-internals.html">02 · esbuild 源码细读：parser、linker 与 printer →</a>
+  </div></article>
+  </div>
+</main>
+<footer class="footer">
+  <p>前端构建体系指南 · 从概念到源码</p>
+</footer>
+<script src="../assets/highlight.min.js"></script>
+<script src="../assets/app.js"></script>
+</body>
+</html>

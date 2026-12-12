@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="description" content="按 esbuild → Rollup → Vite → Rspack / Rsbuild 的顺序逐个深入；Oxc 与 Rolldown 会讲到底层 parser、IR、优化与代码生成。原有的 Rsbuild 入门与源码文章整体归入这一卷，编号 R / S 表示原入门 / 原源码系列。">
+<meta name="description" content="路线：esbuild（E）→ Rollup（RU）→ Vite（V）→ Rspack / Rsbuild（R / S）→ Oxc（O）→ Rolldown（RD）→ Webpack（W）。每篇都包含架构设计与源码级解析：Oxc 讲透 parser / semantic / transformer / minifier，Rolldown 讲透 module loader / linker / IR / codegen。原有的 Rsbuild 入门与源码文章整体归入这一卷，编号 R / S 表示原入门 / 原源码系列。">
 <title>工具深度解析 · 前端构建体系指南</title>
 <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
 <link rel="stylesheet" href="../assets/style.css">
@@ -18,9 +18,21 @@
 </header>
 <main class="content">
   <div class="breadcrumb"><a href="../index.html">首页</a> / 工具深度解析</div>
-  <h1>工具深度解析 · 15 篇</h1>
-  <p class="lead">按 esbuild → Rollup → Vite → Rspack / Rsbuild 的顺序逐个深入；Oxc 与 Rolldown 会讲到底层 parser、IR、优化与代码生成。原有的 Rsbuild 入门与源码文章整体归入这一卷，编号 R / S 表示原入门 / 原源码系列。</p>
-  <div class="cards"><a class="card" href="../deep-dive/01-what-is-rsbuild.html">
+  <h1>工具深度解析 · 17 篇</h1>
+  <p class="lead">路线：esbuild（E）→ Rollup（RU）→ Vite（V）→ Rspack / Rsbuild（R / S）→ Oxc（O）→ Rolldown（RD）→ Webpack（W）。每篇都包含架构设计与源码级解析：Oxc 讲透 parser / semantic / transformer / minifier，Rolldown 讲透 module loader / linker / IR / codegen。原有的 Rsbuild 入门与源码文章整体归入这一卷，编号 R / S 表示原入门 / 原源码系列。</p>
+  <div class="cards"><a class="card" href="../deep-dive/01-esbuild-architecture.html">
+    <div class="card-top"><span class="badge dark">源码</span><span class="num">E1</span></div>
+    <h3>01 · esbuild：设计原则与两阶段流水线</h3>
+    <p>从 Go 源码看 esbuild 的定位、设计原则、API 形态与 scan / compile 两阶段流水线。</p>
+    <span class="card-link">阅读 + 交互 Demo →</span>
+  </a>
+<a class="card" href="../deep-dive/02-esbuild-internals.html">
+    <div class="card-top"><span class="badge dark">源码</span><span class="num">E2</span></div>
+    <h3>02 · esbuild 源码细读：parser、linker 与 printer</h3>
+    <p>逐文件拆开 esbuild：两遍 parser、part 级 tree shaking、跨 chunk hash、并行打印与符号压缩。</p>
+    <span class="card-link">进入深挖 →</span>
+  </a>
+<a class="card" href="../deep-dive/01-what-is-rsbuild.html">
     <div class="card-top"><span class="badge dark">源码</span><span class="num">R1</span></div>
     <h3>01 · 认识 Rsbuild：它到底解决了什么问题</h3>
     <p>从 Rspack 到 Rstack，理解 Rsbuild 的定位、能力边界与适用场景。</p>

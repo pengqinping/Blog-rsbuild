@@ -65,7 +65,7 @@ export default {
       navLabel: "工具深挖",
       subtitle: "每个工具都包含架构设计与源码级解析",
       intro:
-        "按 esbuild → Rollup → Vite → Rspack / Rsbuild 的顺序逐个深入；Oxc 与 Rolldown 会讲到底层 parser、IR、优化与代码生成。原有的 Rsbuild 入门与源码文章整体归入这一卷，编号 R / S 表示原入门 / 原源码系列。",
+        "路线：esbuild（E）→ Rollup（RU）→ Vite（V）→ Rspack / Rsbuild（R / S）→ Oxc（O）→ Rolldown（RD）→ Webpack（W）。每篇都包含架构设计与源码级解析：Oxc 讲透 parser / semantic / transformer / minifier，Rolldown 讲透 module loader / linker / IR / codegen。原有的 Rsbuild 入门与源码文章整体归入这一卷，编号 R / S 表示原入门 / 原源码系列。",
       dir: "content/deep-dive",
       badge: { type: "fixed", text: "源码", style: "dark" },
       tocLevels: [2, 3],

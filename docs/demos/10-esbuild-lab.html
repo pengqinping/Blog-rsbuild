@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Demo · esbuild 流水线实验室</title>
+<link rel="stylesheet" href="assets/demo.css">
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+</head>
+<body>
+<div id="app" class="demo-wrap" v-cloak>
+  <div class="demo-head">
+    <span class="demo-tag">工具深挖 · Demo 10</span>
+    <h1>esbuild 流水线实验室</h1>
+    <p class="demo-desc">走一遍 ScanBundle → Compile。切换 transform / bundle，观察两遍 parser、part 级 tree shaking 与 minify 如何改变结果。这里是教学模拟，不会真的运行 esbuild。</p>
+  </div>
+
+  <div class="panel">
+    <div class="spread">
+      <div class="row">
+        <button v-for="m in modes" :key="m.id" :class="mode === m.id ? '' : 'ghost'"
+          @click="setMode(m.id)">{{ m.label }}</button>
+      </div>
+      <span class="badge purple">v0.28.2 · Go</span>
+    </div>
+    <div class="tip" style="margin-top:12px">{{ modeNote }}</div>
+  </div>
+
+  <div class="panel">
+    <div class="spread" style="margin-bottom:8px">
+      <span class="label">源代码（可编辑）</span>
+      <button class="ghost" @click="resetCode">恢复示例</button>
+    </div>
+    <textarea v-model="code" rows="11"
+      style="width:100%;box-sizing:border-box;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.6;border:1px solid #d9dce3;border-radius:8px;padding:10px;resize:vertical"></textarea>
+    <div class="row" style="margin-top:10px">
+      <label><input type="checkbox" v-model="minify"> minify</label>
+      <label><input type="checkbox" v-model="treeShaking" :disabled="mode === 'transform'"> tree shaking</label>
+      <label>target
+        <select v-model="target">
+          <option value="esnext">esnext</option>
+          <option value="es2015">es2015</option>
+        </select>
+      </label>
+      <label>format
+        <select v-model="format">
+          <option value="esm">esm</option>
+          <option value="cjs">cjs</option>
+        </select>
+      </label>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="spread" style="margin-bottom:10px">
+      <span class="label">流水线 · 第 {{ stage + 1 }} / {{ stages.length }} 步</span>
+      <div class="row">
+        <button class="ghost" @click="reset" :disabled="stage === 0 && !playing">重置</button>
+        <button @click="playing ? pause() : play()">{{ playing ? '暂停' : '自动播放' }}</button>
+        <button @click="next" :disabled="stage >= stages.length - 1">下一步 →</button>
+      </div>
+    </div>
+    <div class="stages">
+      <div v-for="(s, i) in stages" :key="s.name" class="stage"
+        :class="{ active: i === stage, done: i < stage }" @click="jump(i)">
+        <span class="stage-no">{{ i < stage ? '✓' : i + 1 }}</span>
+        <span>{{ s.name }}</span>
+      </div>
+    </div>
+    <div class="explain">
+      <strong>{{ stages[stage].name }}</strong>
+      <span class="path">{{ stages[stage].file }}</span>
+      <p>{{ stages[stage].detail }}</p>
+    </div>
+  </div>
+
+  <div class="panel" v-if="mode === 'bundle' && stage >= 4">
+    <div class="label" style="margin-bottom:8px">Part 依赖图（tree shaking 的单位）</div>
+    <table>
+      <thead><tr><th>Part</th><th>声明</th><th>副作用</th><th>可达</th><th>结果</th></tr></thead>
+      <tbody>
+        <tr v-for="s in parts" :key="s.name">
+          <td>{{ p.name }}</td>
+          <td>{{ s.decl }}</td>
+          <td>{{ s.sideEffect ? '有' : '无' }}</td>
+          <td>{{ s.reachable ? '是' : '否' }}</td>
+          <td :style="s.kept ? 'color:#16855b;font-weight:600' : 'color:#c0392b'">{{ s.kept ? '保留' : '剔除' }}</td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="tip">入口 part 的 <code>CanBeRemovedIfUnused: false</code> 是遍历根；有副作用的 part 即使没有符号引用也必须保留。</div>
+  </div>
+
+  <div class="panel">
+    <div class="spread" style="margin-bottom:8px">
+      <span class="label">输出预览</span>
+      <span class="badge green" v-if="stage >= 5 && !failed">generated</span>
+      <span class="badge" v-else>pending</span>
+    </div>
+    <pre class="out" v-if="stage >= 5 && !failed">{{ output }}</pre>
+    <div class="tip" v-else-if="failed">解析阶段遇到 TS 语法但 target 不兼容，真实 esbuild 会报 warning；这里保持原样。</div>
+    <div class="tip" v-else>走到 print 阶段后，这里会显示模拟输出。</div>
+  </div>
+
+  <div class="panel">
+    <h2 style="margin-top:0">对应的源码位置</h2>
+    <table>
+      <thead><tr><th>你在 Demo 里看到的</th><th>真实源码</th></tr></thead>
+      <tbody>
+        <tr><td>两遍 parser</td><td>internal/js_parser/js_parser.go · Parse pass / Visit pass</td></tr>
+        <tr><td>模块发现</td><td>internal/bundler/bundler.go · ScanBundle / scanAllDependencies</td></tr>
+        <tr><td>Part 与 tree shaking</td><td>internal/linker/linker.go · treeShakingAndCodeSplitting</td></tr>
+        <tr><td>并行打印</td><td>internal/js_printer/ · generateChunksInParallel</td></tr>
+        <tr><td>Context / Watch</td><td>pkg/api/api_impl.go · contextImpl / rebuildImpl</td></tr>
+      </tbody>
+    </div>
+  </div>
+</div>
+
+<script>
+const { createApp, ref, computed, watch } = Vue
+
+const SAMPLE = `interface User {
+  name: string
+  age: number
+}
+
+export function greet(user: User): string {
+  return 'Hi, ' + user.name
+}
+
+export function unused(): number {
+  return 42
+}
+
+const result = greet({ name: 'Ada', age: 36 } as User)
+console.log(result)
+`
+
+createApp({
+  setup() {
+    const modes = [
+      { id: 'transform', label: 'Transform（单文件）' },
+      { id: 'bundle', label: 'Bundle（模块图）' }
+    ]
+    const mode = ref('transform')
+    const code = ref(SAMPLE)
+    const minify = ref(false)
+    const treeShaking = ref(true)
+    const target = ref('esnext')
+    const format = ref('esm')
+    const stage = ref(0)
+    const playing = ref(false)
+    let timer = null
+
+    const stages = computed(() => {
+      const base = [
+        { name: 'onStart', file: 'bundler.go · ScanBundle', detail: '插件的 onStart 回调各自跑在 goroutine 里；即使构建取消也要跑完，因为插件依赖 onStart / onEnd 配对。' },
+        { name: 'parse', file: 'js_parser.go · 两遍 parser', detail: '第一遍建 AST、scope tree、声明 symbol；第二遍按 scopesInOrder 复用同一棵 scope tree，绑定标识符、折叠常量、替换 define、按 target 降级语法。' },
+        { name: 'resolve', file: 'bundler.go · scanAllDependencies', detail: 'worklist 消费 resultChannel：每条 import record 触发 onResolve → onLoad → parseFile。resolve 特意放在 parse goroutine 里，避免阻塞主线程。' },
+        { name: 'link', file: 'linker.go · scanImportsAndExports', detail: '六步分析：判定 CJS/ESM 形态、解析 export star、匹配 import/export、插 runtime helper、用 MergeSymbols 把导入符号连到导出符号。' },
+        { name: 'shaking', file: 'linker.go · treeShakingAndCodeSplitting', detail: '以 part 为单位从入口遍历：有副作用的 part 必留，纯声明 part 只在符号被引用时保留。code splitting 相当于对每个入口各跑一次。' },
+        { name: 'print', file: 'js_printer · generateChunksInParallel', detail: '每个文件独立打印并生成 VLQ sourcemap chunk，最后 rebase 拼接；跨 chunk 先用 uniqueKey 占位，算完 hash 再替换真实路径。' },
+        { name: 'output', file: 'api_impl.go · rebuildImpl', detail: 'OutputFile 带 xxhash，hash 相同且磁盘内容一致就跳过写盘；写盘完成后才执行 onEnd 插件回调。' }
+      ]
+      if (mode.value === 'transform') {
+        return [base[0], base[1], {
+          name: 'mock FS', file: 'api_impl.go · transformImpl',
+          detail: 'Transform 用 fs.MockFS 把输入当成 stdin 单文件，无入口点、不落盘；但仍然走同一条 ScanBundle + Compile 管线。'
+        }, base[5], base[6]]
+      }
+      return base
+    })
+
+    const modeNote = computed(() => mode.value === 'transform'
+      ? 'Transform：输入一段字符串，不建真实模块图，跳过 link / shaking —— 它只是 bundle 流程的特例。'
+      : 'Bundle：从入口发现依赖、构建模块图，进入 linker 做 tree shaking 与 chunk 生成。')
+
+    const parts = computed(() => {
+      const src = code.value
+      const hasUnused = /function\s+unused\s*\(/.test(src)
+      return [
+        { name: 'entry', decl: 'result / console.log', used: true, sideEffect: true, reachable: true, kept: true },
+        { name: 'greet', decl: 'greet()', used: /greet\s*\(/.test(src.replace(/function\s+greet/, '')), sideEffect: false, reachable: true, kept: true },
+        { name: 'unused', decl: 'unused()', used: false, sideEffect: false, reachable: hasUnused && treeShaking.value, kept: hasUnused && !treeShaking.value },
+        { name: 'User', decl: 'interface User', used: false, sideEffect: false, reachable: false, kept: false }
+      ]
+    })
+
+    const failed = computed(() => target.value === 'es2015' && /\binterface\b/.test(code.value))
+
+    const output = computed(() => {
+      let out = code.value
+
+      // 模拟 Visit pass：去掉类型注解与 type-only 声明
+      out = out.replace(/^interface\s+\w+\s*\{[\s\S]*?^\}\s*$/gm, '')
+      out = out.replace(/^type\s+\w+\s*=.*$/gm, '')
+      out = out.replace(/(\b(?:const|let|var)\s+\w+)\s*:\s*[\w<>\[\]| ]+(?=\s*=)/g, '$1')
+      out = out.replace(/(\bfunction\s+\w+\s*\([^)]*?)\s*:\s*[\w<>\[\]| ]+(?=\s*\{)/g, '$1')
+      out = out.replace(/\(\s*(\w+)\s*:\s*[\w<>\[\]| ]+\s*\)/g, '($1)')
+      out = out.replace(/^(\s*\w+)\s*:\s*[\w<>\[\]| ]+,?\s*$/gm, '$1,')
+      out = out.replace(/\s+as\s+\w+/g, '')
+
+      if (mode.value === 'bundle' && treeShaking.value) {
+        out = out.replace(/\n\s*export\s+function\s+unused\s*\([^)]*\)\s*\{[\s\S]*?\n\s*\}\s*/g, '\n')
+      }
+
+      if (format.value === 'cjs') {
+        out = out.replace(/^export\s+function\s+(\w+)/gm, 'function $1')
+        const names = [...out.matchAll(/^function\s+(\w+)/gm)].map(m => m[1])
+        if (names.length) out += '\nmodule.exports = { ' + names.join(', ') + ' }\n'
+      }
+
+      if (minify.value) {
+        out = out.replace(/\/\*[\s\S]*?\*\//g, '')
+        out = out.replace(/\/\/.*$/gm, '')
+        out = out.replace(/\s*([{}();,:=<>])\s*/g, '$1')
+        out = out.replace(/\s+/g, ' ').replace(/\s*,\s*/g, ',').trim()
+      }
+
+      return out.trim() || '// 没有可输出的内容'
+    })
+
+    function setMode(m) {
+      mode.value = m
+      stage.value = 0
+      pause()
+    }
+    function resetCode() { code.value = SAMPLE }
+    function jump(i) { stage.value = i }
+    function next() { if (stage.value < stages.value.length - 1) stage.value++ }
+    function reset() { pause(); stage.value = 0 }
+    function play() {
+      if (stage.value >= stages.value.length - 1) stage.value = 0
+      playing.value = true
+      timer = setInterval(() => {
+        if (stage.value >= stages.value.length - 1) { pause(); return }
+        stage.value++
+      }, 1700)
+    }
+    function pause() { playing.value = false; if (timer) clearInterval(timer); timer = null }
+    watch(mode, pause)
+    return { modes, mode, modeNote, code, minify, treeShaking, target, format,
+      stages, stage, playing, parts, failed, output, setMode, resetCode, jump, next, reset, play, pause }
+  }
+}).mount('#app')
+</script>
+</body>
+</html>
